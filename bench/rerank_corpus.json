@@ -1,0 +1,22 @@
+{
+ "query": "how does two-stage retrieval with rerankers work?",
+ "top_n": 10,
+ "documents": [
+  "The northern lights are caused by charged particles from the sun interacting with Earth's magnetosphere.",
+  "Vector databases use HNSW and IVF indexes to perform approximate nearest neighbor search at scale.",
+  "Rerankers are cross-encoders that score query-document pairs jointly, trading latency for precision.",
+  "Gemma is a family of open models from Google; EmbeddingGemma 2 is multimodal and 740M parameters.",
+  "The GMKtec EVO-X2 packs a Ryzen AI Max+ 395 with 128GB unified memory and 40 compute units.",
+  "Two-stage retrieval embeds candidates cheaply, then reranks the top-k with a heavier cross-encoder.",
+  "ROCm is AMD's GPU compute stack; HIP is its programming interface analogous to CUDA.",
+  "MLX is Apple's array framework for unified-memory machine learning on Apple Silicon.",
+  "Nomic Embed Text v1 is a 137M decoder-only embedding model with 8192 token context.",
+  "Matryoshka representation learning truncates embeddings to smaller dimensions with graceful quality loss.",
+  "systemd units can restrict network access with IPAddressDeny and SocketBindDeny directives.",
+  "Ansible playbooks converge declarative state; check mode proves idempotency with changed=0.",
+  "Strix Halo is the codename for AMD's Strix Halo APUs with up to 128GB of unified memory.",
+  "BM25 is a lexical ranking function still competitive as a first-stage sparse retriever.",
+  "Prompt prefixes like task: search result condition embedding models on retrieval intent.",
+  "Mean pooling with L2 normalization is the standard sentence embedding readout."
+ ]
+}

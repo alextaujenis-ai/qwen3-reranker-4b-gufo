@@ -1,0 +1,37 @@
+{
+  "captured_utc": "2026-11-21T06:41Z",
+  "source": "live reference server /v1/rerank capture, TTL 0, one capture",
+  "server_model": "Qwen3-Reranker-4B-oQ8e",
+  "instruction": "Given a web search query, retrieve relevant passages that answer the query",
+  "instruction_source": "reference server default, reranker.py:96-98",
+  "query": "how does two-stage retrieval with rerankers work?",
+  "top_n": 10,
+  "num_documents": 16,
+  "corpus_sha256": "c220371ccb3ad99cda24f2eb74429b182a91fa0ce53e0f127b2cd3997afaf998",
+  "index_order": [
+    5,
+    2,
+    13,
+    15,
+    1,
+    14,
+    9,
+    3,
+    8,
+    7
+  ],
+  "scores": [
+    0.999704042886487,
+    0.9988304897349445,
+    0.6513548646660542,
+    0.01098694263059318,
+    0.00912563738918052,
+    0.005911068856243796,
+    0.0021827164453451808,
+    0.0007554056327295276,
+    0.0005884088185569387,
+    0.00017952796934677737
+  ],
+  "usage_total_tokens": 1641,
+  "determinism_identical_across_3_calls": true
+}

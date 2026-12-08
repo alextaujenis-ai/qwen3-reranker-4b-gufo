@@ -1,0 +1,266 @@
+{
+  "schema": 1,
+  "name": "qwen3_reranker_4b",
+  "version": "0.1.0",
+  "api_version": ">= 0.3.57",
+  "entry": "qwen3_reranker_4b_register",
+  "registration_target": "gufo_qwen3_reranker_4b",
+  "depends": [],
+  "platforms": [
+    "linux"
+  ],
+  "providers": [
+    {
+      "id": "qwen3-reranker-4b",
+      "capability": "rerank",
+      "keys": [
+        "safetensors:qwen3_reranker_4b"
+      ],
+      "model_ids": [
+        "qwen3-reranker-4b"
+      ],
+      "target": "gufo_qwen3_reranker_4b_hip",
+      "entry": "qwen3_reranker_4b_provider_register"
+    }
+  ],
+  "models": [
+    {
+      "id": "qwen3-reranker-4b",
+      "provider": "qwen3-reranker-4b",
+      "license": "apache-2.0",
+      "description": "Qwen3-Reranker-4B yes/no cross-encoder, BF16 safetensors, 2 shards",
+      "components": [
+        {
+          "role": "weights",
+          "option": "--model",
+          "install": "required",
+          "entry": ".",
+          "source": {
+            "hf": "Qwen/Qwen3-Reranker-4B",
+            "revision": "22e683669bc0f0bd69640a1354a6d0aebcfeede5"
+          },
+          "include": [
+            "config.json",
+            "tokenizer.json",
+            "tokenizer_config.json",
+            "vocab.json",
+            "merges.txt",
+            "special_tokens_map.json",
+            "generation_config.json",
+            "chat_template.jinja",
+            "model.safetensors.index.json",
+            "model-00001-of-00002.safetensors",
+            "model-00002-of-00002.safetensors",
+            "1_LogitScore/config.json"
+          ]
+        }
+      ]
+    }
+  ],
+  "options": [
+    {
+      "name": "--instruction",
+      "type": "string",
+      "commands": [
+        "serve rerank"
+      ],
+      "providers": [
+        "qwen3-reranker-4b"
+      ],
+      "help": "Retrieval instruction used for the <Instruct> slot when a request carries none."
+    },
+    {
+      "name": "--max-length",
+      "type": "integer",
+      "commands": [
+        "serve rerank"
+      ],
+      "providers": [
+        "qwen3-reranker-4b"
+      ],
+      "help": "Token cap per framed document (default 8192); the document body is right-trimmed so the answer position keeps the last position."
+    },
+    {
+      "name": "--max-batch-tokens",
+      "type": "integer",
+      "commands": [
+        "serve rerank"
+      ],
+      "providers": [
+        "qwen3-reranker-4b"
+      ],
+      "help": "Token budget for one fused forward (default and ceiling 8192, the checkpoint's context window); documents pack under it, so a smaller value means more, narrower forwards. A larger value is clamped to 8192."
+    }
+  ],
+  "targets": {
+    "gufo_qwen3_reranker_4b": {
+      "requires": []
+    },
+    "gufo_qwen3_reranker_4b_hip": {
+      "requires": [
+        "hip"
+      ]
+    },
+    "qwen3_reranker_4b_config_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "qwen3_reranker_4b_frame_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "qwen3_reranker_4b_length_policy_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "qwen3_reranker_4b_pack_plan_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "qwen3_reranker_4b_batch_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "qwen3_reranker_4b_tokenizer_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "qwen3_reranker_4b_probe_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "qwen3_reranker_4b_loader_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "qwen3_reranker_4b_provider_registry_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "qwen3_reranker_4b_failure_class_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
+    "qwen3_reranker_4b_adapter_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
+    "qwen3_reranker_4b_runner_score_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    }
+  },
+  "licenses": [
+    "LICENSE",
+    "THIRD_PARTY.md"
+  ],
+  "production_paths": {
+    "include": [
+      "**/*.cpp",
+      "**/*.hpp",
+      "**/*.hip",
+      "extension.*",
+      "models.lock.json"
+    ],
+    "exclude": [
+      "tests/"
+    ]
+  },
+  "docs": {
+    "title": "Qwen3-Reranker-4B",
+    "inputs": "BF16 safetensors; text query and text documents to relevance scores",
+    "guide": "README.md"
+  },
+  "tests": [
+    {
+      "target": "qwen3_reranker_4b_config_test",
+      "ctest": "qwen3_reranker_4b_config_test",
+      "check_pr": true
+    },
+    {
+      "target": "qwen3_reranker_4b_frame_test",
+      "ctest": "qwen3_reranker_4b_frame_test",
+      "check_pr": true
+    },
+    {
+      "target": "qwen3_reranker_4b_length_policy_test",
+      "ctest": "qwen3_reranker_4b_length_policy_test",
+      "check_pr": true
+    },
+    {
+      "target": "qwen3_reranker_4b_pack_plan_test",
+      "ctest": "qwen3_reranker_4b_pack_plan_test",
+      "check_pr": true
+    },
+    {
+      "target": "qwen3_reranker_4b_batch_test",
+      "ctest": "qwen3_reranker_4b_batch_test",
+      "check_pr": true
+    },
+    {
+      "target": "qwen3_reranker_4b_tokenizer_test",
+      "ctest": "qwen3_reranker_4b_tokenizer_test",
+      "check_pr": true
+    },
+    {
+      "target": "qwen3_reranker_4b_probe_test",
+      "ctest": "qwen3_reranker_4b_probe_test",
+      "check_pr": true
+    },
+    {
+      "target": "qwen3_reranker_4b_loader_test",
+      "ctest": "qwen3_reranker_4b_loader_test",
+      "check_pr": true
+    },
+    {
+      "target": "qwen3_reranker_4b_provider_registry_test",
+      "ctest": "qwen3_reranker_4b_provider_registry_test",
+      "check_pr": true
+    },
+    {
+      "target": "qwen3_reranker_4b_failure_class_test",
+      "ctest": "qwen3_reranker_4b_failure_class_test",
+      "check_pr": true
+    },
+    {
+      "target": "qwen3_reranker_4b_adapter_test",
+      "ctest": "qwen3_reranker_4b_adapter_test",
+      "check_pr": true
+    },
+    {
+      "target": "qwen3_reranker_4b_runner_score_test",
+      "ctest": "qwen3_reranker_4b_runner_score_test",
+      "check_pr": true
+    }
+  ],
+  "test_labels": [
+    "qwen3-reranker-4b"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "captured_utc": "2026-11-20T23:03:20Z",
+  "model": "Qwen3-Reranker-4B-oQ8e",
+  "source": "Captured live from a served Qwen3-Reranker-4B-oQ8e reranker; byte-identical copy of the operator-distributed frame fixture (sha256 fe751720f723244252514e11e0d071ab2269fef0221d46722ef692b9d02f0b89) installed on the serving host under its own share directory.",
+  "chat_template_sha256": "6f682162495ec5b39fd9005c01b6aa2a74669379fe967039f1e2cbbe8752369d",
+  "chat_template_jinja": "{%- set instruction = messages | selectattr(\"role\", \"eq\", \"system\") | map(attribute=\"content\") | first | default(\"Given a web search query, retrieve relevant passages that answer the query\") -%}\n{%- set query_text = messages | selectattr(\"role\", \"eq\", \"query\") | map(attribute=\"content\") | first -%}\n{%- set document_text = messages | selectattr(\"role\", \"eq\", \"document\") | map(attribute=\"content\") | first -%}\n<|im_start|>system\nJudge whether the Document meets the requirements based on the Query and the Instruct provided. Note that the answer can only be \"yes\" or \"no\".<|im_end|>\n<|im_start|>user\n<Instruct>: {{ instruction }}\n<Query>: {{ query_text }}\n<Document>: {{ document_text }}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n\n",
+  "pinned_by_test": "tests/frame_test.cpp compares src/frame.hpp kDefaultInstruction against this template's default(...) clause and its ContentSlot against this template's own content clause."
+}
