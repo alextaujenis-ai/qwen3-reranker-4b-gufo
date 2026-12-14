@@ -1,8 +1,8 @@
 // HTN 1.4.2: safetensors indexing over the pinned checkpoint. Error paths
 // run anywhere on tiny real-format fixtures written below; the 398-tensor
 // sweep and the VmRSS bound run against the checkpoint directory named by
-// GUFO_QWEN3_RERANKER_DIR (skipped with 77 when that variable is unset or
-// points at no checkpoint).
+// GUFO_QWEN3_RERANKER_DIR (skipped with 77 when absent - on the Strix Halo host that is
+// /opt/models/gufo/qwen3-reranker-4b).
 #include <unistd.h>
 
 #include <cstdint>
@@ -161,12 +161,9 @@ void TestErrorPaths() {
 
 void TestRealCheckpoint() {
   const char* dir = std::getenv("GUFO_QWEN3_RERANKER_DIR");
-  if (dir == nullptr || *dir == '\0') {
-    std::cout << "SKIP qwen3_reranker_loader_test real-checkpoint part: "
-                 "GUFO_QWEN3_RERANKER_DIR names no checkpoint directory\n";
-    std::exit(77);
-  }
-  const fs::path root(dir);
+  const fs::path root = dir != nullptr && *dir != '\0'
+                            ? fs::path(dir)
+                            : fs::path("/opt/models/gufo/qwen3-reranker-4b");
   if (!fs::exists(root / "model.safetensors.index.json")) {
     std::cout << "SKIP qwen3_reranker_loader_test real-checkpoint part: no "
               << (root / "model.safetensors.index.json").string() << '\n';

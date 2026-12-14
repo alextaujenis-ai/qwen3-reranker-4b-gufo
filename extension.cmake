@@ -29,6 +29,10 @@ gufo_extension_target(
     src/loader.cpp
     src/pack_plan.cpp
     src/probe.cpp
+    # The STRIXLT plan-database reader is pure std: it lives in the GPU-free
+    # tier so the CPU suite can parse the shipped artifact with no device,
+    # and the device tier reaches it through the link below.
+    src/hip/plan_database.cpp
     src/tokenizer.cpp
   LINK_LIBRARIES
     gufo_ext_runtime
@@ -42,12 +46,16 @@ gufo_extension_target(
     src/adapter.cpp
     src/provider.cpp
     src/hip/runner.cpp
+    src/hip/tuned_gemm.cpp
   LINK_LIBRARIES
     gufo_qwen3_reranker_4b
     gufo_ext_runtime
     gufo_ext_core
     gufo_ext_hip
     gufo::qwen_family
+    # The extension owns its hipBLASLt instance (src/hip/tuned_gemm.cpp), so
+    # it names the library itself: gufo_ext_hip carries hip and hipBLAS only.
+    roc::hipblaslt
 )
 
 # Tests. Each is a self-contained executable with its own main and no framework
@@ -63,7 +71,7 @@ set(skip_77_flavors tokenizer loader)
 # bytes it never compared. provider_registry exercises the shipped registry
 # with a fake provider and runs everywhere.
 foreach(flavor IN ITEMS config length_policy pack_plan probe provider_registry
-                        batch frame tokenizer loader)
+                        batch frame tokenizer loader plan_database)
   gufo_extension_target(
     NAME qwen3_reranker_4b_${flavor}_test
     SOURCES
@@ -81,6 +89,11 @@ foreach(flavor IN ITEMS config length_policy pack_plan probe provider_registry
       # FIXTURE and the operator's /opt/gufo/share install still take precedence.
       target_compile_definitions(qwen3_reranker_4b_${flavor}_test PRIVATE
         GUFO_RERANK_FRAME_FIXTURE_DIR="${CMAKE_CURRENT_LIST_DIR}/tests/fixtures")
+    elseif(flavor STREQUAL "plan_database")
+      # The happy path parses the real shipped plan database, not a
+      # hand-written stand-in.
+      target_compile_definitions(qwen3_reranker_4b_plan_database_test PRIVATE
+        GUFO_RERANK_PLAN_DB_DIR="${CMAKE_CURRENT_LIST_DIR}/plans")
     endif()
     add_test(NAME qwen3_reranker_4b_${flavor}_test
       COMMAND qwen3_reranker_4b_${flavor}_test)
@@ -93,7 +106,8 @@ foreach(flavor IN ITEMS config length_policy pack_plan probe provider_registry
   endif()
 endforeach()
 
-foreach(flavor IN ITEMS failure_class adapter runner_score)
+foreach(flavor IN ITEMS failure_class adapter runner_score tuned_gemm attention_refusal
+                    attention_wmma_shape)
   gufo_extension_target(
     NAME qwen3_reranker_4b_${flavor}_test
     SOURCES
@@ -110,16 +124,38 @@ foreach(flavor IN ITEMS failure_class adapter runner_score)
     set_tests_properties(qwen3_reranker_4b_${flavor}_test PROPERTIES
       LABELS "hip;models;qwen3-reranker-4b;${flavor};quality")
     if(flavor STREQUAL "runner_score")
-      # No checkpoint and no device off the gfx1151 host.
+      # No checkpoint and no device off the Strix Halo host.
       set_tests_properties(qwen3_reranker_4b_runner_score_test PROPERTIES
         SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+    endif()
+    if(flavor STREQUAL "attention_wmma_shape")
+      # Needs a device but no checkpoint; serial beside the other GPU flavors.
+      set_tests_properties(qwen3_reranker_4b_attention_wmma_shape_test PROPERTIES
+        SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+    endif()
+    if(flavor STREQUAL "tuned_gemm")
+      # Needs a device but no checkpoint; serial beside the other GPU flavors.
+      set_tests_properties(qwen3_reranker_4b_tuned_gemm_test PROPERTIES
+        SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+      # The plan-database ladder replays against the real shipped artifact.
+      target_compile_definitions(qwen3_reranker_4b_tuned_gemm_test PRIVATE
+        GUFO_RERANK_PLAN_DB_DIR="${CMAKE_CURRENT_LIST_DIR}/plans")
     endif()
   endif()
 endforeach()
 
-# Every kernel translation unit here is plain C++ that calls launch
-# wrappers; none is compiled by the HIP compiler, so there is nothing to hand to
-# gufo_extension_hip_sources. A .hip source lands with that call beside it.
+# The packed-document attention trio is the extension's own device code: these
+# three translation units are ported from the gufo kernels (MIT, see
+# THIRD_PARTY.md) and compiled by the HIP compiler into the device tier, so the
+# extension defines its attention entry points instead of binding the host's.
+# Each file maps to one gufo kernel file, which keeps a future re-sync against a
+# newer release a three-way diff. Everything else in this extension stays plain
+# C++ that calls launch wrappers.
+gufo_extension_hip_sources(gufo_qwen3_reranker_4b_hip
+  SOURCES
+    src/hip/kernels/fused_rope_kv.hip
+    src/hip/kernels/attention_wmma.hip
+    src/hip/kernels/attention_batched.hip)
 
 # Source extensions own installation of their data and notices.
 install(FILES

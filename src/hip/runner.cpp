@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -29,7 +30,9 @@
 #include "src/config.hpp"
 #include "src/frame.hpp"
 #include "src/hip/failure.hpp"
+#include "src/hip/kernels/ops.hpp"
 #include "src/hip/portable/ops.hpp"
+#include "src/hip/tuned_gemm.hpp"
 #include "src/loader.hpp"
 #include "src/pack_plan.hpp"
 #include "src/tokenizer.hpp"
@@ -37,17 +40,20 @@
 namespace gufo::qwen3_reranker {
 namespace {
 
-using gufo::hip::LaunchBatchedAttention;
+// The eight launches the reranker shares with stock gufo, resolved out of
+// `gufo::qwen_family`. The packed-document attention trio is NOT among them:
+// it is compiled into this extension from src/hip/kernels and lives in
+// namespace gufo::qwen3_reranker::hip, aliased below.
 using gufo::hip::LaunchBatchedEmbeddingLookup;
-using gufo::hip::LaunchBatchedFusedQKNormRoPEKvWrite;
 using gufo::hip::LaunchBatchedResidualAdd;
 using gufo::hip::LaunchBatchedRMSNorm;
 using gufo::hip::LaunchBatchedSwiGLUActivation;
 using gufo::hip::LaunchFloatToBfloat16;
 using gufo::hip::LaunchGEMV;
 using gufo::hip::LaunchHipblasGEMMBF16;
-using gufo::hip::LaunchQwenWmmaAttention;
 using gufo::hip::LaunchRMSNorm;
+
+namespace rr = gufo::qwen3_reranker::hip;
 
 constexpr std::size_t kHeadRows = 2;
 constexpr std::size_t kUploadStagingBytes = 32ULL << 20;
@@ -183,6 +189,21 @@ public:
     return config_.num_hidden_layers;
   }
 
+  /// Cumulative WMMA attention launches across every forward this runner has
+  /// run. The matrix-core and scalar routes answer within the same tolerance, so
+  /// this count -- not a score -- is what says which one served: a forward that
+  /// scored documents with zero launches went through the scalar fallback. It is
+  /// also the removal proof for the matrix-core route.
+  [[nodiscard]] std::uint64_t wmma_launches() const noexcept {
+    return wmma_launches_;
+  }
+
+  /// Route telemetry for the test that asserts the packed projections went
+  /// through the tuned route; the removal proof fails on this accessor.
+  [[nodiscard]] const TunedProjectionGemm& tuned_gemm() const noexcept {
+    return *tuned_;
+  }
+
   [[nodiscard]] bool device_lost() const noexcept override {
     return device_lost_;
   }
@@ -195,7 +216,15 @@ public:
   /// Loads the gains for every layer and the final norm, in checkpoint order.
   void LoadGains();
 
-private:
+ private:
+  /// Reports the attention route one forward took, derived from the WMMA launch
+  /// counter across that forward and never from a constant. One `gufo.dispatch`
+  /// line on every route change in either direction -- the same channel and
+  /// key=value shape as the hipBLASLt telemetry in `tuned_gemm.cpp` -- so a
+  /// silent fallback to the scalar kernel is a line in the log rather than an
+  /// absent one.
+  void ReportAttentionRoute(std::uint64_t launches_before, std::size_t rows);
+
   /// Registers a device allocation for release in the destructor.
   [[nodiscard]] void* Own(void* pointer) {
     device_allocations_.push_back(pointer);
@@ -243,6 +272,13 @@ private:
                    const std::vector<std::vector<std::uint32_t>>& sequences,
                    std::vector<RerankLogits>* logits);
 
+  /// One packed projection GEMM: the extension-owned tuned route takes the
+  /// shapes the arena policy admits, and everything it declines — below the
+  /// boundary, refused by the library, a wedged enqueue, a null operand —
+  /// runs on the stock hipBLAS entry point, which owns Y either way.
+  void LaunchProjection(const void* a_bf16, const void* x_bf16, float* y,
+                        std::size_t rows, std::size_t m, std::size_t k);
+
   /// Two logits per packed document, grown for the widest pack seen so far.
   void EnsureHeadCapacity(std::size_t documents);
 
@@ -270,8 +306,21 @@ private:
   // for kRerankPackMaxRows, so any budget at or below it is representable.
   std::size_t batch_row_budget_{kRerankPackMaxRows};
   std::size_t forward_count_{0};
+  // Forwards since the runner was created, which is what the route telemetry's
+  // restatement cadence counts (`forward_count_` restarts every request).
+  std::size_t forwards_total_{0};
+  std::uint64_t wmma_launches_{0};
+  // Restatement cadence for the attention route line while the route holds.
+  static constexpr std::size_t kAttentionTelemetryEveryForwards{64};
+  // -1 until the first forward reports, then 1 for the matrix-core route and 0
+  // for the scalar fallback.
+  int attention_route_state_{-1};
   Scratch scratch_;
   hipblasHandle_t blas_{nullptr};
+  /// The extension's own hipBLASLt instance, plans, and (m, k) memo. Created
+  /// with the runner and destroyed with it, while the HIP context is alive —
+  /// the lifetime the host branch gives its own arena instance.
+  std::unique_ptr<TunedProjectionGemm> tuned_;
   bool device_lost_{false};
   /// One tokenizer, no internal lock. The adapter measures assembled lengths on
   /// the arriving thread while another thread may be assembling a forward, so
@@ -317,6 +366,7 @@ Qwen3RerankerRunner::Qwen3RerankerRunner(
   prefix_tokens_ = tokenizer_->Encode(frame::SystemTurn());
   suffix_tokens_ = tokenizer_->Encode(frame::GenerationTurn(*tokenizer_));
   HIPBLAS_CHECK(hipblasCreate(&blas_));
+  tuned_ = std::make_unique<TunedProjectionGemm>();
 }
 
 Qwen3RerankerRunner::~Qwen3RerankerRunner() {
@@ -465,6 +515,17 @@ void Qwen3RerankerRunner::EnsureHeadCapacity(std::size_t documents) {
   head_logits_ = static_cast<float*>(Allocate(2 * documents * sizeof(float)));
 }
 
+void Qwen3RerankerRunner::LaunchProjection(const void* a_bf16,
+                                           const void* x_bf16, float* y,
+                                           std::size_t rows, std::size_t m,
+                                           std::size_t k) {
+  if (tuned_->Run(a_bf16, x_bf16, y, rows, m, k)) {
+    return;
+  }
+  gufo::hip::LaunchHipblasGEMMBF16(blas_, a_bf16, x_bf16, y, rows, m, k,
+                                   nullptr);
+}
+
 void Qwen3RerankerRunner::ForwardPack(
     const RerankPack& pack,
     const std::vector<std::vector<std::uint32_t>>& sequences,
@@ -513,9 +574,14 @@ void Qwen3RerankerRunner::ForwardPack(
   HIP_CHECK(hipMemcpy(pack_row_keys_, row_keys,
                       rows * sizeof(std::uint32_t), hipMemcpyHostToDevice));
   ++forward_count_;
+  ++forwards_total_;
   LaunchBatchedEmbeddingLookup(embedding_, core::GgmlType::kBF16,
                                scratch_.tokens, scratch_.hidden, rows, hidden,
                                nullptr);
+  // Read before the layer loop and again after it: the difference is how many
+  // layers this forward ran on the matrix cores, which is the only route
+  // evidence that distinguishes the two kernels.
+  const std::uint64_t wmma_launches_before = rr::WmmaAttentionLaunchCount();
 
   for (std::uint32_t layer = 0; layer < config_.num_hidden_layers; ++layer) {
     const LayerGains& gains = gains_[layer];
@@ -525,61 +591,63 @@ void Qwen3RerankerRunner::ForwardPack(
     // layer of store traffic that was read by nothing).
     LaunchBatchedRMSNorm(scratch_.hidden, gains.attn_norm, nullptr,
                          scratch_.staging, rows, hidden, eps, nullptr);
-    LaunchHipblasGEMMBF16(blas_, weights.q_proj, scratch_.staging, scratch_.q,
-                          rows, q_width, hidden, nullptr);
-    LaunchHipblasGEMMBF16(blas_, weights.k_proj, scratch_.staging, scratch_.k,
-                          rows, kv_width, hidden, nullptr);
-    LaunchHipblasGEMMBF16(blas_, weights.v_proj, scratch_.staging, scratch_.v,
-                          rows, kv_width, hidden, nullptr);
+    LaunchProjection(weights.q_proj, scratch_.staging, scratch_.q, rows,
+                     q_width, hidden);
+    LaunchProjection(weights.k_proj, scratch_.staging, scratch_.k, rows,
+                     kv_width, hidden);
+    LaunchProjection(weights.v_proj, scratch_.staging, scratch_.v, rows,
+                     kv_width, hidden);
     // `pack_row_keys_` subtracts each document's first packed row, so every
     // document's rope positions start at zero while the KV row stays absolute.
-    LaunchBatchedFusedQKNormRoPEKvWrite(
+    rr::LaunchBatchedFusedQKNormRoPEKvWrite(
         scratch_.q, scratch_.k, scratch_.v, gains.q_norm, gains.k_norm,
         scratch_.q, scratch_.k, nullptr, nullptr, scratch_.key_cache,
         scratch_.value_cache, layer, 0, rows, context,
         config_.num_attention_heads, config_.num_key_value_heads,
         config_.head_dim, config_.head_dim,
-        static_cast<float>(config_.rope_theta), eps, nullptr, nullptr,
-        pack_row_keys_);
-    // Matrix cores first. The WMMA tile is instantiated for exactly the head
-    // geometries on the policy shape table and reads the FP16 KV cache the
-    // fused kernel above already wrote, so it needs no pack step; the
-    // per-document key window travels in the same pack_row_keys_ array the
-    // scalar kernel uses. Any geometry without an instantiation returns false
-    // and the scalar kernel below answers it.
-    if (!LaunchQwenWmmaAttention(
-            scratch_.q, scratch_.k, scratch_.v, nullptr, nullptr, nullptr,
-            scratch_.key_cache, scratch_.value_cache, scratch_.attn, layer, 0,
-            rows, context, config_.num_attention_heads,
-            config_.num_key_value_heads, config_.head_dim, nullptr, nullptr, 0,
-            /*skip_kv_write=*/true, {}, {}, 0, pack_row_keys_)) {
-      LaunchBatchedAttention(
-          scratch_.q, scratch_.k, scratch_.v, nullptr, nullptr, nullptr,
-          scratch_.key_cache, scratch_.value_cache, scratch_.attn, layer, 0,
-          rows, context, config_.num_attention_heads,
-          config_.num_key_value_heads, config_.head_dim, nullptr,
-          /*skip_kv_write=*/true, nullptr, pack_row_keys_, pack.max_window);
+        static_cast<float>(config_.rope_theta), eps, pack_row_keys_);
+    // Matrix cores first. This checkpoint's geometry -- 32 query heads, 8 KV
+    // heads, head_dim 128, pinned by `IsPinnedRerankerShape` in src/config.cpp --
+    // is a row of the extension's `kAcceleratedAttentionShapes`, so the launcher
+    // admits it and the WMMA kernel scores the pack. The batched kernel below is
+    // the fallback for a geometry the WMMA tile has no instantiation for. Both
+    // routes read the FP16 KV cache the fused kernel above already wrote, so
+    // neither needs a pack step, and both take the per-document key window in the
+    // same pack_row_keys_ array.
+    if (!rr::LaunchQwenWmmaAttention(
+            scratch_.q, scratch_.k, scratch_.v, scratch_.key_cache,
+            scratch_.value_cache, scratch_.attn, layer, 0, rows, context,
+            config_.num_attention_heads, config_.num_key_value_heads,
+            config_.head_dim, pack_row_keys_)) {
+      rr::LaunchBatchedAttention(
+          scratch_.q, scratch_.k, scratch_.v, scratch_.key_cache,
+          scratch_.value_cache, scratch_.attn, layer, 0, rows, context,
+          config_.num_attention_heads, config_.num_key_value_heads,
+          config_.head_dim, pack_row_keys_, pack.max_window,
+          /*skip_kv_write=*/true);
     }
     LaunchFloatToBfloat16(scratch_.attn, scratch_.staging, rows * q_width,
                           nullptr);
-    LaunchHipblasGEMMBF16(blas_, weights.o_proj, scratch_.staging,
-                          scratch_.proj, rows, hidden, q_width, nullptr);
+    LaunchProjection(weights.o_proj, scratch_.staging, scratch_.proj, rows,
+                     hidden, q_width);
     LaunchBatchedResidualAdd(scratch_.hidden, scratch_.proj, scratch_.hidden,
                              rows, hidden, nullptr);
 
     LaunchBatchedRMSNorm(scratch_.hidden, gains.ffn_norm, nullptr,
                          scratch_.staging, rows, hidden, eps, nullptr);
-    LaunchHipblasGEMMBF16(blas_, weights.gate_proj, scratch_.staging,
-                          scratch_.gate, rows, inter, hidden, nullptr);
-    LaunchHipblasGEMMBF16(blas_, weights.up_proj, scratch_.staging, scratch_.up,
-                          rows, inter, hidden, nullptr);
+    LaunchProjection(weights.gate_proj, scratch_.staging, scratch_.gate, rows,
+                     inter, hidden);
+    LaunchProjection(weights.up_proj, scratch_.staging, scratch_.up, rows,
+                     inter, hidden);
     LaunchBatchedSwiGLUActivation(scratch_.gate, scratch_.up, nullptr,
                                   scratch_.staging, rows * inter, nullptr);
-    LaunchHipblasGEMMBF16(blas_, weights.down_proj, scratch_.staging,
-                          scratch_.proj, rows, hidden, inter, nullptr);
+    LaunchProjection(weights.down_proj, scratch_.staging, scratch_.proj, rows,
+                     hidden, inter);
     LaunchBatchedResidualAdd(scratch_.hidden, scratch_.proj, scratch_.hidden,
                              rows, hidden, nullptr);
   }
+
+  ReportAttentionRoute(wmma_launches_before, rows);
 
   // Each document answers from its own last row through the same final norm
   // and the same two tied head rows an unpacked forward uses, so the head math
@@ -665,6 +733,53 @@ std::size_t RerankForwardCount(const RowScorer& scorer) {
 std::size_t RerankLayerCount(const RowScorer& scorer) {
   const auto* runner = dynamic_cast<const Qwen3RerankerRunner*>(&scorer);
   return runner == nullptr ? 0 : runner->layer_count();
+}
+
+void Qwen3RerankerRunner::ReportAttentionRoute(std::uint64_t launches_before,
+                                               std::size_t rows) {
+  const std::uint64_t forward_launches =
+      rr::WmmaAttentionLaunchCount() - launches_before;
+  wmma_launches_ += forward_launches;
+  const int route = forward_launches > 0 ? 1 : 0;
+  // Every route change, in either direction, plus a restatement every
+  // `kAttentionTelemetryEveryForwards` forwards while the route holds, so a
+  // served gate sees the route under its own traffic rather than only at startup.
+  // The cadence reads the process-wide count: `forward_count_` is reset at the top
+  // of every `ScoreRows` -- its contract is forwards-per-request, which is what
+  // packing is measured by -- so it is always 1 here and a cadence built on it
+  // could never fire.
+  const bool route_changed = route != attention_route_state_;
+  const bool due = forwards_total_ % kAttentionTelemetryEveryForwards == 0;
+  if (!route_changed && !due) {
+    return;
+  }
+  attention_route_state_ = route;
+  // `launches_fwd` is this forward's delta, so `launches_fwd=layers` is checkable
+  // on the line itself. `forwards` is the per-request count `forward_count()`
+  // reports and `forwards_total`/`launches_total` are process-wide, so the log and
+  // the accessor mean the same thing by the same name. The scalar reason is the
+  // launcher's own refusal -- the accelerated table has no row for the geometry,
+  // the fp16 caches are not ready, or the layer index is past them -- which is
+  // exactly the set `IsWmmaAttentionSupported` covers.
+  std::fprintf(stderr,
+               "gufo.dispatch event=attention route=%s launches_fwd=%llu layers=%u "
+               "rows=%zu forwards=%zu forwards_total=%zu launches_total=%llu%s\n",
+               route == 1 ? "wmma" : "scalar",
+               static_cast<unsigned long long>(forward_launches),
+               config_.num_hidden_layers, rows, forward_count_, forwards_total_,
+               static_cast<unsigned long long>(wmma_launches_),
+               route == 1 ? "" : " reason=launcher_refused");
+}
+
+std::uint64_t RerankWmmaLaunches(const RowScorer& scorer) {
+  const auto* runner = dynamic_cast<const Qwen3RerankerRunner*>(&scorer);
+  return runner == nullptr ? 0 : runner->wmma_launches();
+}
+
+TunedGemmCounters RerankTunedGemmCounters(const RowScorer& scorer) {
+  const auto* runner = dynamic_cast<const Qwen3RerankerRunner*>(&scorer);
+  return runner == nullptr ? TunedGemmCounters{}
+                           : runner->tuned_gemm().counters();
 }
 
 std::unique_ptr<RowScorer> MakeQwen3RerankerScorer(

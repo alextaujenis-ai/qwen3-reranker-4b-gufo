@@ -6,26 +6,40 @@ One configuration, end to end, and it is narrow on purpose:
 
 | Axis | Supported | Evidence |
 |---|---|---|
-| Host | Gufo built from [`pr/qwen3-reranker-4b`](https://github.com/alextaujenis-ai/gufo/tree/pr/qwen3-reranker-4b), the maintainer's fork branch, or a descendant of it, with this extension via `GUFO_EXTENSION_DIRS` | built and served on a `gfx1151` host: `/ready` 200 and `/v1/rerank` rank order PASS on the corpus in `bench/` |
+| Host | A stock Gufo checkout at release `v0.42.0`, with this extension via `GUFO_EXTENSION_DIRS` — no fork, because the packed-document attention the reranker forwards through is compiled into the extension | the split is checkable on any build with the link proof in [Build](BUILD.md) §1; `/v1/rerank` rank order PASSes on the corpus in `bench/` against the served binary — stock Gufo `v0.42.0` core `4c07096a`, binary sha256 `20b7319d00ca…` — with method, cells and the file-level stock-core verification in [Benchmarks](BENCHMARKS.md) |
 | GPU | AMD `gfx1151` | same runs |
-| Software | ROCm 10.1, Linux | same runs |
+| Software | ROCm 10.1 / HIP 7.16 (`libamdhip64.so.7.16`), Linux | same runs |
 | Command | `gufo serve rerank`, `POST /v1/rerank` | `/ready` 200, `/v1/rerank` rank order PASS |
-| Model | Qwen3-Reranker-4B bf16 safetensors at the revision pinned in `models.lock.json` | checkpoint installed at the model root passed to `--model`, probe accepted |
-| Input | Text query plus text documents | 16-document corpus, 1641 tokens/request |
+| Model | Qwen3-Reranker-4B bf16 safetensors at the revision pinned in `models.lock.json` | `/opt/models/gufo/qwen3-reranker-4b`, probe accepted |
+| Input | Text query plus text documents | 16-document corpus, 1,612 `usage.total_tokens` per request |
 | **Concurrency** | **1-16 in-flight requests per process, with the forward serialized** | 486 of 486 requests clean and rank order correct at `--max-connections` 2/3/4/8/16 across 40 trials, quiescent device |
 
 Anything outside that table is unsupported in the honest sense: nobody has run it, so there is no
-claim to defend. Stock Gufo releases are unsupported at any revision, and not merely because they lack
-the packed-document row-key attention windows — a stock host fails to link this extension at all, since
-those windows are mangled C++ parameters of the `gufo::hip::Launch*` entry points it calls. See
-[ASSUMPTIONS.md](ASSUMPTIONS.md) A1 and A2.
+claim to defend. A stock Gufo release is the host this extension targets: the attention entry points
+whose signatures carry the packed-document row-key windows are defined inside the extension
+(`src/hip/kernels`, namespace `gufo::qwen3_reranker::hip`), so the host is never asked for a symbol
+it does not export. What the host must still match exactly is the set of eight launches vendored as
+declarations in `src/hip/portable/ops.hpp` — a mangled `Launch*` name covers every parameter, so a
+host older than `v0.42.0` fails at link. See [ASSUMPTIONS.md](ASSUMPTIONS.md) A1 and A2.
 
-Build labels below (`21d50fad…`, the mutex build, the plan-cache build) name development builds and
-host binaries that are not in this repository's history. They record which artifact a measurement was taken on;
-the reproducible requirement is the host branch and the extension directory, not the label.
+Build labels below (`21d50fad…`, `20683f7`, `88f32d90`) name development builds and host commits
+that are not in this repository's history. They record which artifact a measurement was taken on;
+the reproducible requirement is the host revision and the extension directory, not the label.
 
 ## Known limits, stated plainly
 
+- **Attention has two routes, and the measured build takes the matrix-core one.** The extension owns
+  both a WMMA (matrix-core) path and a scalar fallback, and
+  `src/hip/kernels/attention_policy.hpp` lists the geometries an accelerated kernel is instantiated
+  for: `{32, 8, 128}` — the Qwen3-Reranker-4B prefill shape — alongside core's tiled 24/4/256 triple.
+  The dispatcher prints the route one forward took when telemetry is enabled with
+  `GUFO_DISPATCH_TELEMETRY=1`; the shipped systemd unit defaults it to `0`, so the line does not appear
+  until you set it. On the served binary the cells in
+  [Benchmarks](BENCHMARKS.md) record `event=attention route=wmma launches_fwd=36 layers=36`: one
+  accelerated launch per layer, checkable on the line itself. A geometry outside the table falls back
+  to scalar attention and the line says so with `reason=launcher_refused`, so the log — not a
+  guess from a throughput figure — tells you which route served. See
+  [ASSUMPTIONS.md](ASSUMPTIONS.md) A18.
 - **Concurrent forwards that share forward-scope state fault at three or more connections unless the
   forward is serialized.** On the pre-release build without serialization (`21d50fad…`) the threshold is
   **three** concurrent reranks, not four: at `--max-connections 3`, 4 of 10 trials aborted and
@@ -41,76 +55,51 @@ the reproducible requirement is the host branch and the extension directory, not
   faulting addr: 0x75b92fa1f000, kernel: Cijk_Alik_Bljk_BSS_BH_Bias_HA_S_SAV_UserArgs_MT96x96x32_MI16x16x1_..._ISA1151_...
   rocblaslt error: Could not initialize Tensile host: unordered_map::at
   rocBLAS error: Could not initialize Tensile host: No devices found
-  Main process exited, code=killed, status=6/ABRT
+  gufo-rerank.service: Main process exited, code=killed, status=6/ABRT
   ```
 
   **With forward-scope serialization in the build, the served path is clean and correctly ranked to
-  16 concurrent connections:** the mutex build holds `device_mutex_` across the whole forward in
+  16 concurrent connections:** `20683f7` holds `device_mutex_` across the whole forward in
   `src/hip/runner.cpp`, and on that code 486 of 486 requests served with zero faults and
   `rank_order_identical` true in all 40 trials at `--max-connections` 2/3/4/8/16, with the throughput
-  cells at 1/2/4/8 streams (2949.5/2966.8/3037.8/3058.0 tok/s) served clean on the same build. That clean result
+  cells at 1/2/4/8 streams (2,177.4/2,116.5/1,845.1/1,500.1 tok/s, recorded in
+  [Benchmarks](BENCHMARKS.md)) pass the same rank gate. That clean result
   is measured on a **quiescent device** — the co-resident llm was stopped for the run — so
   concurrency above two with a second model on the same GPU is untested, not proven safe.
 
   Two things stay open. A gufo-side process-wide mutex around `hipblasLtMatmul` stops the abort
   (20/20 green) yet still misranks at three or more connections: it is crash insurance, not a
   correctness fix — only the forward-scope lock is. And the thread-safe Tensile plan cache upstream
-  is still owed; reverting the hipBLASLt Tensile plan cache to the hipBLAS fallback is measured and is not the fix —
+  is still owed; reverting `88f32d90` to the hipBLAS fallback is measured and is not the fix —
   557.3 tok/s (4.9x slower) with corrupted rankings above two in-flight requests. If you hit a
-  fault at three or more, capture `journalctl -u <reranker-unit> --since -10m` and the
+  fault at three or more, capture `journalctl -u gufo-rerank --since -10m` and the
   `--max-connections` in force, and check whether the build carries `device_mutex_`.
 - **Cross-request coalescing is implemented; its gain is unmeasured.** The funnel in
   `src/batch.cpp` merges waiting callers into one forward, and `src/adapter.cpp:207` routes every
-  request through it. Served throughput and rank order are clean at 1, 2, 4 and 8 streams on a build
-  carrying it, and aggregate throughput barely moves across that range (+3.7 % on the certified
-  window's build at 2949.5 → 3058.0, -1.2 % on this release swept today at 2906.5 → 2871.9) — the
-  pre-release curve was flat (2731.0 → 2733.4, 1.001x, while median latency doubled). No
-  cell's telemetry records a forward carrying rows from two different requests, so coalescing stays a
-  tail-latency and robustness feature rather than a throughput lever, and the packs served above two
-  streams have never been timed as a coalescing gain.
+  request through it. Served throughput and rank order are clean at 1, 2, 4 and 8 streams, and
+  aggregate throughput falls 31 % across that range on the served stock binary (2,177.4 → 1,500.1 tok/s,
+  median latency 0.59 s → 6.93 s). No cell's telemetry records a forward carrying rows from two
+  different requests, so coalescing is a tail-latency and robustness feature rather than a throughput
+  lever, and the decline above one stream is unattributed.
 - **Cancellation is checked per pack, not mid-forward.** The funnel consults the token at entry and
   before each batch that would carry the caller's rows (`src/batch.cpp:254`), so a disconnect during
   a forward is observed after that forward's device work. `tests/adapter_test.cpp:290` asserts the
   between-pack case; assertions there are non-fatal and counted, with the total returned from `main`
   (`tests/adapter_test.cpp:34-42`, `:389-392`), so one failure cannot hide the next. That suite links
   the HIP tier and has not been run at this HEAD.
-- **No hot reconfiguration.** `--instruction`, `--max-length` and `--max-batch-tokens` are each
-  read once when the runner is constructed (`src/provider.cpp`, threaded through `src/adapter.cpp`
-  into the scoring runner) and held for the life of the process. Changing any of them means
-  restarting the server. A request that carries its own instruction overrides the default for that
-  request only — `frame::ResolveInstruction` picks the request's value when present.
+- **No hot reconfiguration.** `--instruction`, `--max-length` and `--max-batch-tokens` are each read
+  once while the provider constructs the runner (`src/provider.cpp:41`, `:56`,
+  `src/hip/runner.cpp:791`); changing one means restarting the unit. A request that carries its own
+  `instruction` is still honoured per request — `src/adapter.cpp:154` resolves the request value over
+  the configured default.
 - **Text only.** Image, audio and video parts return `RerankStatus::kUnsupportedInput` naming the part
   kind.
 - **4B only.** Qwen3-Reranker-0.6B and Qwen3-Embedding are rejected by the probe, the latter despite
   sharing the dense config fields.
 - **Windows unverified**, and the `gfx1151` kernels are the only device target.
-- **No published artifact.** There is no Gufo release, package, or registry listing that contains
-  this extension, so the install route is a source build. It is four commands and it works today:
-
-  ```sh
-  git clone --branch pr/qwen3-reranker-4b https://github.com/alextaujenis-ai/gufo gufo
-  git clone https://github.com/alextaujenis-ai/qwen3-reranker-4b-gufo
-  cmake -S gufo -B gufo/build \
-    -DGUFO_EXTENSION_DIRS="$PWD/qwen3-reranker-4b-gufo" -DBUILD_TESTING=ON
-  cmake --build gufo/build --target gufo
-  ```
-
-  `GUFO_EXTENSION_DIRS` is a semicolon-separated cache list (`cmake/GufoExtensionDiscovery.cmake:8`),
-  so several extension roots go in one variable: `-DGUFO_EXTENSION_DIRS="$PWD/a;$PWD/b"`. Each entry
-  needs to be an absolute path. `gufo extension list` then names `qwen3_reranker_4b`.
-
-  Prove it, then serve:
-
-  ```sh
-  ctest -L cpu --test-dir gufo/build     # 9 GPU-free flavors
-  ctest -L hip --test-dir gufo/build     # 3 device flavors, needs the gfx1151 GPU
-  ./gufo/build/gufo serve rerank --model /path/to/qwen3-reranker-4b --host 127.0.0.1 --port "$PORT"
-  ```
-
-  `tokenizer` and `loader` exit 77 and report skipped when the checkpoint is not on the machine,
-  and `runner_score` skips without the device, so a machine that never provisioned the model says so
-  instead of reporting a green run it did not earn. Stock Gufo releases are not a shortcut: they
-  fail at link. Full guide: [BUILD.md](../BUILD.md).
+- **No published artifact.** The only build route that works is a source build of a stock Gufo
+  `v0.42.0` checkout with this repository named in `GUFO_EXTENSION_DIRS`; `gufo extension install`
+  from a Git URL or the registry requires a public push that is not authorized.
 
 ## Filing a report
 
@@ -133,21 +122,26 @@ Security issues go to the maintainer privately rather than into a public issue.
 
 ## Maintainer and release posture
 
-Maintained by the operator of the `gfx1151` host that runs this extension, as the user of record.
-Version `0.1.0` in `extension.json` is the current version; the extension is going through the Gufo
-extension registry process. Until it is listed, install is the source build above — four commands, no
-artifact to wait for.
+Maintained by the operator of the `gfx1151` fleet that runs this extension, as the sole user of record.
+
+Version `0.1.0` **is released**: tag `v0.1.0` names this tree and a GitHub Release carries the notes.
+What is still not published is a registry entry and any prebuilt artifact — a source build against a stock
+Gufo checkout is the install route, and version `0.1.0` in `extension.json` is the version that tag names.
+
+The manifest declares the host floor as `api_version: ">= 0.3.92"` — the Extension API reported by the only
+host this extension has ever been built and measured on: stock Gufo `v0.42.0`, core `4c07096a`. No host
+older than that has been run, so none is claimed.
 
 Supported host revisions, stated as a list rather than a promise:
 
 | Host revision | Status |
 |---|---|
-| [`pr/qwen3-reranker-4b`](https://github.com/alextaujenis-ai/gufo/tree/pr/qwen3-reranker-4b) | **supported and measured** — built, served, and benched at 1/2/4/8 streams, plus 40 concurrency trials at `--max-connections` 2/3/4/8/16, with the forward serialized |
-| a descendant of that branch | supported in principle, needs a rebuild and a re-run of the rank-order gate |
-| stock v0.38.0 and every other stock release | **unsupported at any revision** — fails at link |
+| stock `v0.42.0` | **the supported host** — the extension defines its own packed-document attention, so nothing here asks the host for a non-stock symbol; the served rank-order and throughput rows in [Benchmarks](BENCHMARKS.md) were taken on a pure stock `v0.42.0` core |
+| a stock release newer than `v0.42.0`, at or above the `api_version` floor `extension.json` declares | supported in principle, needs a rebuild and a re-run of the rank-order gate; the eight vendored declarations must still match the host signatures |
+| a stock release older than `v0.42.0` | **unsupported** — the eight launches in `src/hip/portable/ops.hpp` no longer match the host's, so the link fails |
 
-A bump to a stock release happens only if the row-key attention work is upstreamed into a tagged Gufo,
-at which point that revision joins the table above.
+Whether the supported-host contract is exactly `v0.42.0` or any release at or above the declared
+`api_version` floor is an open operator decision, recorded in [ASSUMPTIONS.md](ASSUMPTIONS.md) A17.
 
 ## Obtaining help with weights
 

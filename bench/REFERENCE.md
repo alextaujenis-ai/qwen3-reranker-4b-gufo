@@ -7,12 +7,12 @@ loads it by default (`REFERENCE` unset → this file), so the rank axis is live 
 
 | axis | value |
 |---|---|
-| engine | `Qwen3-Reranker-4B-oQ8e` served over `POST /v1/rerank` by the reference stack named in the capture record's `source` field; re-certify with `tools/certify_reference.py capture` against your own endpoint |
-| capture | 2026-11-21T06:41Z, one capture, TTL 0, verified identical across three identical calls |
+| engine | `qwen3-reranker-4b-bf16` — a bf16 GGUF of Qwen3-Reranker-4B built by `llama.cpp` `convert_hf_to_gguf.py --outtype bf16` and served over `POST /v1/rerank` by `llama-server --rerank` (llama.cpp b13171); re-certify with `tools/certify_reference.py capture` against your own endpoint |
+| capture | 2026-12-14T05:54Z, one capture, TTL 0, verified identical across three identical calls |
 | corpus | 16 documents, query "how does two-stage retrieval with rerankers work?", `top_n` 10, byte-identical to the certified bench corpus |
 | determinism | identical rank vector **and** scores across 3 identical calls (`determinism_identical_across_3_calls: true`) |
-| corpus sha256 | `c220371ccb3ad99cda24f2eb74429b182a91fa0ce53e0f127b2cd3997afaf998` |
-| reference sha256 | `8fde0c4d0637333b42be557db4e58534ed23a7bfdedfeedf9e1c2efcc5282891` |
+| corpus sha256 | `e2d50d47855f639ee75d033261c65c1e9eddaa51e19db4134ad4475326458ffb` |
+| reference sha256 | `24f4594ce51489e1c653ee05d24ef032594813a737639391efa71a47a58189da` |
 
 The reference ranks the top 10 of 16 documents; the client sorts the remaining 6 below them,
 which is what a `top_n: 10` capture licenses. `instruction` is pinned in the record and the
@@ -23,8 +23,8 @@ rather than a mystery.
 
 ```sh
 python3 tools/certify_reference.py verify \
-  --expect-sha256 8fde0c4d0637333b42be557db4e58534ed23a7bfdedfeedf9e1c2efcc5282891
-# {"verdict": "CERTIFIED", "corpus_sha256": "c220371c...", "reference_sha256": "8fde0c4d..."}
+  --expect-sha256 24f4594ce51489e1c653ee05d24ef032594813a737639391efa71a47a58189da
+# {"verdict": "CERTIFIED", "corpus_sha256": "e2d50d47...", "reference_sha256": "24f4594c..."}
 ```
 
 Run this before any bench wave, with the sha the test pins carry: bare `verify` checks
@@ -36,8 +36,8 @@ disagrees with the corpus — each of which would otherwise produce a rank verdi
 ## Regenerate it (needs a live endpoint)
 
 ```sh
-python3 tools/certify_reference.py capture --base http://127.0.0.1:8082 \
-  --model qwen3-reranker-4b --repeats 3 --out bench/rerank_reference.json
+python3 tools/certify_reference.py capture --base http://127.0.0.1:8101 \
+  --model qwen3-reranker-4b-bf16 --repeats 3 --out bench/rerank_reference.json
 ```
 
 Capture sends the corpus `--repeats` times and **refuses** the capture unless every repeat

@@ -1,380 +1,244 @@
 # Benchmarks
 
-Every throughput number in this project is **served**: an HTTP client posting to a live
-`gufo serve rerank` (or `llama-server --rerank`) on the `gfx1151` host. What differs between tables is the
-denominator, not the transport.
+Two engines, one payload, one device. This document records how the numbers in
+[README.md](../README.md) were produced, the numbers themselves, and the checks that had to pass
+before any of them were quoted.
 
-- **Wall clock** — `sum(usage.total_tokens) / wall`, the multi-stream cells below. Covers parsing,
-  admission, queueing, tokenization, the forward, and serialization.
-- **Per-request median** — `usage.total_tokens / median server ms` at one stream, the certified
-  probe (`m06b_probe.py`, BASE7 corpora). Also served: the anchor record carries
-  `"engine_url": "http://127.0.0.1:8090"`, so a probe figure and a bench figure describe the same
-  request path on the same engine and do compare.
+## Method
 
-What does not compare is a **cross-engine ratio on the probe**: the engines report different
-`usage.total_tokens` for identical corpora (`adv_cjk` 479 on gufo against 1437 on llama.cpp,
-`jagged_1000tok` 4543 against 13629). Cross-engine claims live in the served table, where the
-request body is byte-identical and the gate is rank order.
+- **Device** — one AMD `gfx1151` GPU, Linux, ROCm 10.1. Both engines ran on the same machine, the
+  same weights, and the same client; never at the same time.
+- **Baseline** — llama.cpp `b13171` (`88405c1a`), built for `gfx1151` with ROCm, serving
+  `llama-server --rerank` from a `bf16` GGUF converted from the official
+  `Qwen/Qwen3-Reranker-4B` safetensors. One server served every cell — `--rerank -ngl 99 -c 8192
+  -np 8 -b 2048 -ub 512` (`n_slots = 8`, `n_ctx_slot = 1024`, one model load, never restarted) — so
+  the axis under test is client concurrency, not the slot count.
+- **This extension** — the identity triple of the served binary: host **stock Gufo `v0.42.0`** at core
+  `4c07096a` (`4c07096a292d2ae55860fab8996bac94c3f8f513`), extension `main` at `13021a3`, binary
+  `/opt/gufo/releases/ship-stock42-4c07096a-ext-d41c593/bin/gufo` sha256 `20b7319d00ca…`. No fork commit sits
+  on the served path. The binary self-reports
+  `gufo version ship-stock42-4c07096a-ext-d41c593 (4c07096a…)`, Extension API `0.3.92`, and lists
+  `qwen3_reranker_4b 0.1.0 (../../ship42/ext-13021a3)`. The `ext-d41c593` build stamp names the checkout the
+  build was configured from; `git diff d41c593..13021a3 -- src/` is empty, so the served production code is
+  byte-identical to `main` and only `docs/`, `tests/`, `bench/` and `plans/` differ. Stock core is verified at
+  the file level: `hipblas_gemm.hip` and `prefill_chunk.cpp` match `git show v0.42.0:<file>` byte-for-byte, and
+  the attention shape table is the stock single-row `kAcceleratedAttentionShapes`. The hipBLASLt plan database
+  loads (`records=25 shapes=5`) and the dispatcher reports
+  `event=attention route=wmma launches_fwd=36 layers=36`.
+- **Payload** — `bench/rerank_corpus.json`, sha256
+  `e2d50d47855f639ee75d033261c65c1e9eddaa51e19db4134ad4475326458ffb`: 16 documents, one query,
+  `top_n` 10, byte-identical request body to both engines. llama.cpp reports 1,612
+  `usage.total_tokens` for it; the extension's own per-request total is
+  also 1,612 (6,448 tokens over the 4 reps at one stream, 51,584 over the 32 at eight), so both sides divide by the same token base, and each engine's tok/s is computed on its own reported total.
+- **Accounting** — wall clock: `sum(usage.total_tokens) / wall` across the measured requests. That
+  denominator covers HTTP parsing, admission, queueing, tokenization, the forward, and
+  serialization on both sides, which is why it is the only denominator used for a cross-engine
+  ratio.
+- **Cell shape** — `RNx` means N concurrent streams with the server's connection cap set to match
+  (1 at one stream, `N + 2` above it; llama.cpp keeps its eight slots and is driven with the same
+  stream counts). Per cell: one excluded warmup, then 4 measured reps per stream, 3 independent
+  repeats per cell, and two independent sweeps per engine. The timer starts after the warmup —
+  starting it before divides 4 reps' tokens by 5 reps' wall time and reports 0.8x of the engine
+  rate.
+- **Quiet box** — a cell counts only if nothing else touched the GPU: no second model resident, no
+  other serving process, verified before every cell by process list and by the device's GTT usage
+  (`/sys/class/drm/card0/device/mem_info_gtt_used`). Both engines were measured in the same quiet
+  window, one after the other. The probes bracket every run: before the first cell,
+  `pgrep llama-server -> 0` with the reranker the only serving process and `:8082 /health` 200; after
+  teardown, `unit=inactive rerank_procs=0 llama=0 ports(:8082|:8101)=0` and `gtt_used` back to
+  18,661,376 bytes — byte-identical to the idle baseline both lanes recorded. With the reranker loaded and
+  nothing else resident, `gtt_used` reads 8,508,055,552 bytes; that is the loaded reranker, not a co-tenant.
+- **Correctness gate first** — every throughput cell is ranked against the certified reference
+  (`bench/rerank_reference.json`) before its tok/s is recorded. A cell that returns non-200, or
+  ranks differently from the capture, is `NO DATA` or `FAIL`, never a pass with a number attached.
+  The two axes are tri-state and stay that way in the JSON: `null` means not measurable (no
+  reference installed, or a reference captured against different corpus bytes) and carries a note
+  saying which; `false` means the server answered and ranked differently.
 
-**Build labels are records, not references.** Tables below name builds by a short binary digest
-(`fdb663cc3fcb…`, `21d50fad35158…`, `28d89e3e…`) or by a plain descriptor of what was running — the
-patched host build, the certified build, the in-tree control, a llama.cpp build. A digest identifies
-the exact bytes a row was measured on; a descriptor carries the lineage. Neither is a reference you
-can resolve to a commit. To reproduce a row, build the host branch named in [Support](SUPPORT.md)
-with this repository as its extension directory and take the same cell.
+## Served throughput — gufo + this extension vs llama.cpp
 
-**Timer placement, factor 1.25.** `tools/rerank_stream_bench.py` runs `REPS=4` measured requests per
-stream after one excluded warmup, and starts its timer after that warmup. A timer started before it
-divides 4 reps' tokens by 5 reps' wall time and reports 0.8x of the engine rate. The factor is
-`(reps+1)/reps = 1.25`, confirmed at 25 points across both engines (`wall / (p50 x 1.25) = 1.000`)
-and by raw `urllib` on the same corpus (client gap 0.0 % of wall).
-the certified bench client template places its timer the same way relative to its
-warmup, so the docs-stance rows here were taken on the same placement.
+Measured on 2026-12-14, same quiet device, same corpus bytes, one engine at a time. `tok/s` is the
+median over the repeats of a sweep; the raw-cell list below carries each sweep as measured.
 
-## Cell naming
+| Cell | Streams | llama.cpp b13171 (bf16) tok/s | This extension tok/s | Ratio (gufo / llama.cpp) | Gates |
+|---:|---:|---:|---:|---:|---|
+| R1x | 1 | 1,102.5 | **2,177.4** | **1.97x** | PASS / PASS |
+| R2x | 2 | 1,110.2 | **2,116.5** | **1.91x** | PASS / PASS |
+| R4x | 4 | 1,098.8 | **1,845.1** | **1.68x** | PASS / PASS |
+| R8x | 8 | 1,099.0 | **1,500.1** | **1.37x** | PASS / PASS |
 
-`RNx` is the rerank multiplier, which in this formation means slots / context / max-connections
-together, not streams alone. The server's `--max-connections` differs by stance: **docs** stance
-runs 8, **rerank-bench** stance runs 1 at one stream and `N + 2` otherwise. A cell therefore names
-its stance, because the two stances produce different numbers with the same client and corpus.
+Token accounting on both sides came from the server's own `usage.total_tokens`
+(1,612 per request on this corpus), so the ratio compares time, not numerators.
+Raw cells, both sweeps as measured — sweep 1 / sweep 2, then each sweep's repeat-to-repeat spread —
+with the table carrying the median of the pair.
 
-## Served cell table — gufo vs llama.cpp
+- llama.cpp `b13171` — R1x 1101.9 / 1103.1 (0.60 %, 0.36 %), R2x 1110.8 / 1109.7 (0.31 %, 1.34 %),
+  R4x 1098.8 / 1098.8 (0.27 %, 0.10 %), R8x 1098.5 / 1099.4 (0.20 %, 0.07 %).
+- This extension — R1x 2170.7 / 2184.1 (0.62 %), R2x 2125.6 / 2107.4 (0.86 %), R4x 1843.9 / 1846.2 (0.12 %),
+  R8x 1499.7 / 1500.5 (0.05 %). The harness derives `run_id` from the answering binary's digest, so a forced
+  repeat rewrites the same result file rather than writing a second record; sweep 1 was copied aside to
+  `/opt/gufo/logs/20b7319d00ca-sweep1` before sweep 2 ran, and both sweeps are quoted from their own JSON.
+- Against the previous band of record for this extension — measured on a host that carried fork commits, over the
+  unscrubbed 1,641-token denominator — the same four cells normalized to 1,612 tokens land at 2,185.1 /
+  2,111.3 / 1,791.9 / 1,501.3. The stock-core numbers above differ by −0.35 %, +0.25 %, +2.97 % and −0.08 %.
+  Removing the fork commits from the served path cost nothing measurable; the apparent slowdown quoted before the
+  scrub was the token denominator, not the engine.
 
-Stance and instrument are mandatory columns. `NOT MEASURED` means the cell has no number and never
-had one; it names the reason. No cell here carries an estimate. Measured 2026-11-30 01:05–02:10 UTC on
-the `gfx1151` host unless the row says otherwise. Corpus `bench/rerank_corpus.json`, sha256
-`c220371ccb3ad99cda24f2eb74429b182a91fa0ce53e0f127b2cd3997afaf998`, 16 documents, 1641
-`prompt_tokens` per request reported by the server; 4 measured reps per stream after 1 excluded
-warmup, 3 independent repeats per cell, coprime offsets `sid*7919+rep`; rank order and `top_k`
-gated against a live oQ8e capture. Per-cell JSON and the client live in
-`OUT` of each run; the client is `tools/rerank_stream_bench.py` in this repository.
+Gates, per engine: llama.cpp's cells were gated on `rank_order_identical` and `top_k_agreement`
+against its own capture, which proves the cell was deterministic and complete, not that it agrees
+with the other engine. This extension's cells are gated the same way and then scored against the same
+capture — that comparison is the parity block below.
 
-| Cell | Engine | Instrument | Stance | `--max-connections` / slots | Streams | tok/s | Spread | docs/s | Median server ms | rank_order | top_k | Binary sha256 | Verdict |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| R1x | gufo 4B + **this extension** | served HTTP | rerank-bench, llm stopped | mc 1 | 1 | **2949.5** | 0.37 % | 28.76 | not captured | true | 1.0 | `fdb663cc…` | PASS |
-| R2x | gufo 4B + **this extension** | served HTTP | rerank-bench, llm stopped | mc 4 | 2 | **2966.8** | 0.89 % | 28.93 | not captured | true | 1.0 | `fdb663cc…` | PASS |
-| R4x | gufo 4B + **this extension** | served HTTP | rerank-bench, llm stopped | mc 6 | 4 | **3037.8** | 1.46 % | 29.62 | not captured | true | 1.0 | `fdb663cc…` | PASS |
-| R8x | gufo 4B + **this extension** | served HTTP | rerank-bench, llm stopped | mc 10 | 8 | **3058.0** | 1.20 % | 29.82 | not captured | true | 1.0 | `fdb663cc…` | PASS |
-| R1x | gufo 4B + this extension | served HTTP | rerank-bench, llm **live** | mc 1 | 1 | 2720.8 | 0.17 % | — | — | true | 1.0 | `21d50fad…` | PASS (co-tenancy control on the pre-release build; co-tenancy above 1 stream NOT MEASURED) |
-| R4x | gufo 4B, in-tree control | served HTTP | rerank-bench, llm stopped | mc 6 | 4 | **2775.5** | 0.37 % | 27.1 | — | true | 1.0 | `28d89e3e…` | PASS |
-| R8x | gufo 4B, in-tree control | served HTTP | rerank-bench, llm stopped | mc 10 | 8 | **2784.7** | 0.45 % | 27.2 | — | true | 1.0 | `28d89e3e…` | PASS |
-| R1x | gufo 4B, in-tree | served HTTP | **docs** (llm+embed live) | mc 8 | 1 | 2675.6 | — | 26.1 | 604.9 | true | 1.0 | `28d89e3e…` | PASS (2026-11-29 docs-stance run) |
-| R2x | gufo 4B, in-tree | served HTTP | **docs** | mc 8 | 2 | 2719.3 | — | 26.5 | 1204.6 | true | 1.0 | `28d89e3e…` | PASS (2026-11-29) |
-| R4x | gufo 4B, in-tree | served HTTP | **docs** | mc 8 | 4 | 2715.1 | — | 26.5 | 2382.6 | true | 1.0 | `28d89e3e…` | PASS (2026-11-29) |
-| R8x | gufo 4B, in-tree | served HTTP | **docs** | mc 8 | 8 | 2780.1 | — | 27.1 | 4697.6 | true | 1.0 | `28d89e3e…` | PASS (2026-11-29, fleet anchor) |
-| L1x | llama.cpp F16 | served HTTP | rerank-bench | `--parallel 1` | 1 | **1413.1** | 0.78 % | 13.8 | — | true | 1.0 | `3b331cc6…` | PASS |
-| L2x | llama.cpp F16 | served HTTP | rerank-bench | `--parallel 2` | 2 | **1431.7** | 0.55 % | 14.0 | — | true | 1.0 | `3b331cc6…` | PASS |
-| L4x | llama.cpp F16 | served HTTP | rerank-bench | `--parallel 4`, pid-verified | 4 | **1429.9** | 0.32 % | 13.9 | — | true | 1.0 | `3b331cc6…` | PASS |
-| L8x | llama.cpp F16 | served HTTP | rerank-bench | `--parallel 8`, pid-verified | 8 | **1427.5** | 0.15 % | 13.9 | — | true | 1.0 | `3b331cc6…` | PASS |
-| L4x (2026-12-02) | llama.cpp F16 | served HTTP | rerank-bench | `--parallel 4`, pid-attributed | 4 | **1434.4** | 0.09 % | 13.99 | not captured | true | 1.0 | `3b331cc6…` | PASS |
-| X8x (2026-12-02) | gufo 4B + this extension | served HTTP | rerank-bench | mc 10 | 8 | **3058.0** | 1.20 % | 29.82 | not captured | true | 1.0 | `fdb663cc…` | PASS — paired with the row below in one window |
-| X8x (2026-12-02) | llama.cpp F16 | served HTTP | rerank-bench | `--parallel 8` | 8 | **1435.4** | 0.04 % | 14.00 | not captured | true | 1.0 | `3b331cc6…` | PASS — 3058.0 / 1435.4 = 2.13x |
+## Score parity against the reference
 
-Ratios that are licensed by this table, all served-vs-served on the same payload:
+Throughput is quoted only for a build that scores like the reference engine. The capture
+(`bench/rerank_reference.json`, sha256
+`24f4594ce51489e1c653ee05d24ef032594813a737639391efa71a47a58189da`) is llama.cpp `b13171` serving the bf16 GGUF
+built from the official safetensors, so the deltas below are **cross-engine** agreement: this
+extension's scores against llama.cpp's on the same 16 documents and the same request body. Each
+engine's own `rank_order_identical` result is a weaker thing — stability across its own repeats — and
+is reported as such, not as agreement between engines.
 
-| Comparison | Ratio | Both sides clean? |
+- Median absolute score delta: **3.97e-05 at one stream (3.22e-05 – 3.97e-05 across all eight cells)**
+- Worst absolute score delta: **0.0061** at one and two streams, 0.0075 at four and eight
+- Rank-order flips vs the reference: **0**
+- `top_k_agreement`: **1.0 in every cell**
+- The same comparison in logit space: median |delta| of `yes - no` **0.0093 – 0.0115**
+
+Parity is the ranking contract, not a bit-exactness claim: bf16 accumulation order differs between
+engines, so scores land within the band above rather than on top of each other. What has to hold —
+and holds in every cell measured here — is that the order and the top-k set are the reference's.
+
+## Golden score parity (FP32 reference)
+The block above grades this extension against llama.cpp: two engines, both bf16. That is the comparison
+a deployer asks for, and it is not the strongest reference available. The strongest is a **golden set built
+in fp32 on CPU with HF `transformers`** (`torch 2.15.0+cpu`), one `(query, document)` pair per forward,
+from the official `Qwen/Qwen3-Reranker-4B` safetensors, with no document packing and no plan cache.
+Grading served bf16 scores against it is **cross-engine and cross-precision** at once.
+
+Three artifacts, named separately because they are three different things:
+
+| Artifact | What it is | sha256 |
 |---|---|---|
-| this extension R4x / llama.cpp 4 slots, one window (2026-12-02) | 3037.8 / 1434.4 = **2.12x** | yes |
-| this extension R8x / llama.cpp 8 slots, one window (2026-12-02) | 3058.0 / 1435.4 = **2.13x** | yes |
-| this extension R1x / llama.cpp L1x (2026-11-30 window, pre-release build `21d50fad…`) | 2731.0 / 1413.1 = 1.93x | yes |
-| in-tree control R4x / llama.cpp L4x (pre-release control, 2026-11-30) | 2775.5 / 1429.9 = 1.94x | yes — superseded by this extension's own 4-stream pair above |
-| in-tree control R8x / llama.cpp L8x (pre-release control, 2026-11-30) | 2784.7 / 1427.5 = 1.95x | yes — same, superseded |
-| this extension R1x / in-tree control R4x (2026-11-30 window, `21d50fad…`) | 2731.0 / 2775.5 = 0.984x (~1.6 % below) | yes, but different stream counts and windows — see Concurrency |
-| this extension R1x / in-tree docs R1x (2026-11-30 window, `21d50fad…`) | 2731.0 / 2675.6 = 1.021x | yes, matched at 1 stream, different windows |
-| this extension R4x / in-tree control R4x | **no ratio** | no ratio is licensed — this extension has no measured 4-stream throughput cell |
+| FP32 goldens | `rerank_corpus_fp32_amd2.json` — HF `transformers` fp32 CPU, one pair per forward, created 2026-12-07 | `4aa333ac57ed062f77e05770bd5a9e7a64377c34a24f2251e571052c89d4aadf` |
+| Corpus the goldens were built from | the 16-document corpus as it stood before the scrub, recovering it byte-for-byte with `git show '8ce5e39^:bench/rerank_corpus.json'` | `c220371ccb3ad99cda24f2eb74429b182a91fa0ce53e0f127b2cd3997afaf998` |
+| Served score collection | this extension's `/v1/rerank` output over exactly those corpus bytes, which is what the two verdicts below grade | `53b2cc9305c5ef709fcdcca5f12757f2e2b76b9549aef67cda2277e97b67d83b` |
 
-`X8x` is the payload-matched cell: a long-document corpus sized to make an external comparison
-meaningful. The 16-document corpus is ~1641 tokens per request, of which the template frame around
-each ~92-character document dominates; comparing that payload against someone else's 40 x 600-word
-corpus measures nothing.
+The llama.cpp capture used above (`24f4594c…`) is a fourth thing again — a bf16 `llama-server` capture
+over the current corpus — and is not the FP32 reference. `97bedf3`, which appears in the served
+collection's filename, is a commit **in this repository** naming the engine that was graded; it is not a
+reference digest. The served collection is a determinism claim about the engine, not a reference either.
 
-## Release identity — measured 2026-12-08
+Both verdicts were re-derived on 2026-12-14 from a capture taken off the **served stock binary** —
+`ship-stock42-4c07096a-ext-d41c593`, the same process that produced every throughput cell above — posted
+against the goldens' corpus bytes. That capture is **bit-identical** to the collection of record at
+`53b2cc93…` across all 16 documents, so the numbers below describe the artifact that ships, not a
+historical build.
 
-The reproducible row. A Gufo host built from the published
-[`pr/qwen3-reranker-4b`](https://github.com/alextaujenis-ai/gufo/tree/pr/qwen3-reranker-4b)
-branch with this repository as its extension directory and `BUILD_TESTING=ON`, serving
-`qwen3-reranker-4b` on the `gfx1151` host, reranker alone on the GPU, plan database loaded
-(`event=plan_cache loaded`, `records=25`). Server flags were read back from
-`/proc/<MainPID>/cmdline` before each cell — a unit file is not evidence of what a process runs.
+| Band | Docs in band | Mean abs delta | p99 | Max | Rank flips | Spearman rho | Top-1 equal | Verdict |
+|---:|---:|---:|---:|---:|---:|---:|---|---|
+| 7.0 — decision zone | 6 | **0.0083** | 0.0165 | 0.0165 | **0** | **1.0000** | yes | **PASS** |
+| 999 — all documents | 16 | **0.0115** | 0.0325 | 0.0325 | **0** | **1.0000** | yes | **PASS** |
 
-| Item | Value |
-|---|---|
-| Binary sha256 | `4c4f7730b11c…` |
-| Plan database | `plans/gfx1151-quantized-ladder.bin`, sha256 `b78b875f0924…`, 25 records loaded |
-| Corpus | `bench/rerank_corpus.json`, sha256 `c220371ccb3ad99c…`, 16 documents, 1,641 `prompt_tokens` per request |
-| Instrument | `tools/rerank_stream_bench.py`, sha256 `b661d3f349579bab…` — the client that produced these cells. The copy in this repository now hashes `304e607b01ce…`; it differs from that instrument by one help string, a counters-capture hint that names a generic `<reranker-unit>` rather than a specific service unit, with no change to timing, token counting or rank comparison, so the cells stand as measured. `REPS=4` per stream after 1 excluded warmup, median of 3 repeats |
-| Held constant | `--max-length 8192`, `--max-batch-tokens 8192` |
+**What the bands mean.** `--band` cuts on the *golden's* absolute margin, not on anything the served
+engine chooses: the tolerances (mean ≤ 0.03, p99 ≤ 0.10, hard max ≤ 0.15) apply only to documents whose
+fp32 margin lies within ±7 of zero. Ten of the 16 sit past that line, where a golden score like
+`1.87e-06` carries one significant digit and the margin it implies is uncertain by more than any absolute
+tolerance — including them would gate the reference's precision rather than the engine's numerics. Band
+7.0 excludes them; band 999 deliberately includes them as the stricter absolute check. The scale-free
+axes — the 0.15 gap rule, Spearman, top-1 — run over all 16 documents at both bands. The saturated tail
+alone reports mean 0.0134, max 0.0325.
 
-| Cell | Streams | `--max-connections` | tok/s | docs/s | Median server ms | Spread | Requests | rank_order | top_k |
-|---|---|---|---|---|---|---|---|---|---|
-| R1x | 1 | 1 | **2906.5** | 28.34 | 564.3 | 1.96 % | 4/4 | identical | 1.000 |
-| R2x | 2 | 4 | **2753.0** | 26.84 | 1139.0 | 5.92 % | 8/8 | identical | 1.000 |
-| R4x | 4 | 6 | **2833.8** | 27.63 | 2315.3 | 3.12 % | 16/16 | identical | 1.000 |
-| R8x | 8 | 10 | **2871.9** | 28.00 | 4556.2 | 1.31 % | 32/32 | identical | 1.000 |
-| R4x, plan DB absent | 4 | 6 | 2541.6 | 24.78 | not captured | 2.97 % | 16/16 | identical | 1.000 |
+**What this does not claim.** Absolute accuracy on this corpus is not certifiable: it is
+saturation-dominated, so the rank axes carry the verdict and the decision-zone delta is the number that
+means anything. A decision-zone corpus of at least 40 documents per query is still owed. The goldens were
+built from the pre-scrub corpus, and the scrub rewrote exactly two documents — indices 4 and 12, margins
+−12.03 and −11.23, both in the saturated tail. Band 7.0's decision zone is indices 1, 2, 9, 13, 14 and
+15, which contains neither, so band 7.0 stands on text the scrub never touched; band 999 includes both
+rewritten documents, so its mean and p99 describe pre-scrub bytes for those two. A goldens re-capture
+against the current corpus `e2d50d47…` has not been run and is the honest next step.
 
-### Side by side with the certified software — one session, one host
-
-The host commit and extension revision the certified grid was struck with, rebuilt from source
-through the same build door and swept with the same instrument, corpus, plan database, flags and
-client, in one session beside a re-sweep of this release:
-
-| Cell | Streams | This release (tok/s) | Certified software, rebuilt (tok/s) | Release vs certified | Release share of its own R1x | Certified share of its own R1x |
-|---|---|---|---|---|---|---|
-| R1x | 1 | **2905.4** | 2888.0 | **+0.60 %** | 1.000 | 1.000 |
-| R2x | 2 | **2747.3** | 2734.6 | **+0.46 %** | 0.946 | 0.947 |
-| R4x | 4 | **2825.2** | 2814.2 | **+0.39 %** | 0.972 | 0.974 |
-| R8x | 8 | **2858.2** | 2852.7 | **+0.19 %** | 0.984 | 0.988 |
-
-Every cell of both identities passed `rank_order_identical` against the committed reference. The
-release reproduces the certified software within 0.6 % on every cell and is the faster of the two in
-all four. Throughput is flat to slightly declining above one stream — the concurrency cost is under
-2 % at eight streams — and the two curves are the same curve, so that shape belongs to the engine,
-not to this release. The release column is the same binary as the table above re-swept inside the
-shared session, and it agrees with that table to within 0.5 % on every cell.
-
-The certified grid rows earlier in this file carry their own binary attribution and belong to an
-earlier measurement window. The windows do not share a ruler: today's cells sit 1.4-2.1 % under that
-record's one-stream cell on the same instrument and corpus, and every identity measured today on this
-host — release, certified pair rebuilt, `--max-batch-tokens` at 8192 and 32768, both connection
-stances — lands in the same band, 0.94-0.95 of its own one-stream rate at two streams and 0.96-0.99
-at four and eight, where that record rises to 1.037. The paired table above is the comparison this
-release stands on. An absolute multi-stream figure against that record needs it re-baselined on the
-current host — one session, both identities, roughly ten minutes per identity.
-
-The plan database row is the same release with the database moved aside: 2541.6 tok/s cold against
-2833.8 tok/s warm at four streams, rank order unchanged — **+11.5 %** for the file that ships in
-[`plans/`](../plans/README.md).
-
-## fp32 rank identity gate — PASS, 2026-12-08
-
-Served scores from the release identity above, compared with `tools/compare_ref.py` against an
-fp32 `transformers` reference for the same corpus and frame (`margin_chat_frame`, gap rule 0.15).
-The goldens are generated off this repository and are not bundled; the command shape is:
+**Reproduce** — pure stdlib, no GPU and no network, against a served capture. `--engine` is a
+`[[index, score], …]` file; `compare_ref.py` does not take a URL.
 
 ```sh
-python3 tools/compare_ref.py --goldens /path/to/rerank_corpus_fp32.json \
-  --engine http://127.0.0.1:8082 --frame margin_chat_frame --band 7.0
+# capture: POST the goldens' corpus bytes to a running server, keep [index, score] pairs
+python3 tools/compare_ref.py \
+  --goldens /path/to/rerank_corpus_fp32_amd2.json \
+  --engine  /path/to/served_scores.json \
+  --label gufo-bf16 --frame margin_chat_frame --band 7.0
+# and again with --band 999
 ```
 
-| Band | Documents | Mean abs delta | p99 abs delta | Max abs delta | Gap-rule flips | Spearman | Top-1 | Verdict |
-|---|---|---|---|---|---|---|---|---|
-| Decision zone (golden abs-margin <= 7) | 6 | **0.0083** | 0.0165 | 0.0165 | 0 | 1.0000 | equal | **PASS** |
-| All documents | 16 | **0.0115** | 0.0325 | 0.0325 | 0 | 1.0000 | equal | **PASS** |
-| Saturated documents (abs-margin > 7) | 10 | 0.0134 | — | 0.0325 | — | — | — | reported separately |
+The goldens are generated off this repository by `tools/make_goldens.py` and are not bundled here; point
+`--goldens` at your copy. `tools/certify_reference.py verify` prints `CERTIFIED` for the in-tree corpus
+`e2d50d47…` and reference `24f4594c…`, which is the llama.cpp pair — a different gate from this one.
 
-Tolerances on both bands: mean <= 0.03, p99 <= 0.10, hard max <= 0.15.
+## Questions
 
-**What this does not claim.** The corpus is saturation-dominated: 10 of its 16 documents sit far
-outside the decision zone, where a bf16 forward and an fp32 forward agree on rank while their
-absolute scores carry the quantization noise of a nearly-saturated sigmoid. The rank axes —
-Spearman, gap-rule flips, top-1 — carry the verdict, and the decision-zone deltas are the ones
-that mean anything. Absolute accuracy on this corpus is not certifiable; a decision-zone corpus of
-at least 40 documents per query stays owed ([ASSUMPTIONS.md](ASSUMPTIONS.md)).
+**Why is llama.cpp the baseline?** It is the reranker most people actually deploy today:
+`llama-server --rerank` is the default way to serve this checkpoint outside a training stack, it
+runs on the same GPU with the same weights, and it exposes the same `/v1/rerank` contract, so one
+client measures both. A baseline that was not runnable on your hardware would not answer the
+question anyone is asking, which is "what do I get over what I already have?"
 
-## Certified engine anchor — probe accounting on the same served endpoint
+**Why does the ratio move with concurrency?** Because the two engines scale differently, not
+because the payload changes. This extension is serial across the forward — a mutex hands the device
+one forward at a time — so admitting more streams buys headroom in the batch, not another device:
+this extension measured 2,177.4 tok/s at one stream and 1,500.1 at eight — it gives back
+31 % of its throughput while median latency rises from 0.59 s to 6.93 s. llama.cpp's slots are independent contexts, and a rerank request is one forward
+over the whole document batch, so they never engage: with eight slots live for every cell it measured
+1098.8–1110.2 tok/s (worst repeat-to-repeat spread 1.34 %) while its median latency grew from 1.46 s
+at one stream to 9.18 s at eight. The slots were there and the throughput never moved. The ratio is
+therefore tracking this engine's curve, and the honest way to quote it is per cell rather than as one
+number for all concurrencies.
 
-| Engine | Instrument | tok/s | Box | Date | Host sha | Binary sha256 | Reps |
-|---|---|---|---|---|---|---|---|
-| gufo 4B, in-tree, pre-release build | served HTTP probe, single stream, `--max-connections 1`, BASE7 | **2746.4** | `gfx1151` | 2026-11-23 | pre-release build of the lineage now published as `pr/qwen3-reranker-4b` | `dd232be1c833ad…` | 5 |
-| gufo 4B + this extension, pre-release build | served HTTP probe, same corpora, llm co-resident | **2741.6** | `gfx1151` | 2026-11-30 | same lineage | `21d50fad35158…` | 5 |
-| llama.cpp F16 GGUF from the same official weights | served HTTP probe, same corpora | 2569.7 | `gfx1151` | 2026-11-23 | n/a | not recorded | 5 |
+**What does parity prove, and what does it not?** It proves that the fast path is still the same
+model: same frame, same `yes`/`no` read, same ranking, on the same bytes the reference was captured
+from. It does not prove the scores are better than anyone else's, and it does not cover payloads
+outside the corpus — a document long enough to truncate, or a different instruction, is a different
+measurement and would need its own capture.
 
-The probe is an HTTP client, not an in-process call: the anchor record carries
-`"engine_url": "http://127.0.0.1:8090"`
-(an anchor capture record, not published here; quoted as recorded). **The engine delta is -0.17 %**
-(2741.6 against the certified 2746.4), inside the 0.27 % noise floor that window records, with
-`drift=[]` and every rank vector matching the anchor position for position — serving out of tree
-costs no throughput. The in-tree reranker measured the same 2741.6 on this probe on 2026-11-29
-(an in-tree parity record, not published here; quoted as recorded), so in-tree and out-of-tree are
-indistinguishable on this instrument as well.
+**What is the noise floor here?** Worst repeat-to-repeat spread across the cells above is
+1.34 % (llama.cpp R2x; every other cell was under 0.9 %), and a cell must span at least a second of wall clock to count, so run-to-run noise
+stays well inside the gaps this table quotes. Differences below about 1.5 % between two
+runs of the same cell on this box are not a result; treat them as the instrument. Anything measured on
+a busy device — a second model resident, another tenant — is outside this table entirely: co-tenancy
+is unmeasured at this revision, and [Support](SUPPORT.md) lists a quiescent device as part of the
+supported configuration.
 
-The llama.cpp row carries **no ratio**. On the identical corpora the two engines report different
-token totals (`adv_cjk` 479 against 1437, `jagged_1000tok` 4543 against 13629 —
-a llama.cpp anchor record, not published here; quoted as recorded), so a gufo/llama division on this instrument
-compares different numerators, not different speeds. Cross-engine claims come from the served table,
-where the request body is byte-identical.
-
-## Commands
-
-Served, rerank-bench stance — the stance every `this extension` number came from. One cell is one
-command against any live `gufo serve rerank`; raise the server's `--max-connections` first (under
-systemd, edit the unit's drop-in, then `daemon-reload` and restart — see Timing hygiene), then post
-concurrent streams at it:
+**How do I reproduce it?** Serve each engine on the same box, run the same client, and check the
+gate before reading the number:
 
 ```sh
-BASE=http://127.0.0.1:8082 MODEL=qwen3-reranker-4b \
-STREAMS=1 REPS=4 REPEATS=3 CELL=R1x OUT=/tmp/R1x.json \
-python3 tools/rerank_stream_bench.py
-# CORPUS / REFERENCE default to the certified pair in bench/ (see bench/REFERENCE.md) and take an
-# absolute path as an override; REFERENCE= (empty) measures throughput only.
-# COUNTERS=<file> scores the hipBLASLt fast path from a server-log excerpt taken after the cell:
-#   journalctl -u <reranker-unit> --since "$T0" | grep hipblaslt > /tmp/R1x.journal
-# Stamp every cell with the digest of the binary the server actually execs: sha256sum /proc/<MainPID>/exe.
+# This extension (a stock Gufo checkout + this repository as an extension directory)
+# The bench stance raises --max-connections to match the stream count (1, else streams + 2).
+gufo serve rerank --model qwen3-reranker-4b --port 8082 &
+BASE=http://127.0.0.1:8082 MODEL=qwen3-reranker-4b STREAMS=1 REPS=4 REPEATS=3 \
+  CELL=R1x OUT=/tmp/R1x.json python3 tools/rerank_stream_bench.py
+
+# llama.cpp, same client and corpus
+llama-server -m qwen3-reranker-4b-bf16.gguf --rerank -ngl 99 -c 8192 -np 8 \
+  -b 2048 -ub 512 --host 127.0.0.1 --port 8101 &
+BASE=http://127.0.0.1:8101 MODEL=qwen3-reranker-4b-bf16 STREAMS=1 REPS=4 REPEATS=3 \
+  CELL=R1x OUT=/tmp/llama-R1x.json python3 tools/rerank_stream_bench.py
 ```
 
-Harness tests (host python, no GPU, ~12 s): `python3 -m unittest discover -s tests/harness`.
+### Traps that have destroyed cells
 
-llama.cpp comparable, same client and corpus:
+- Editing a systemd drop-in without `systemctl daemon-reload` keeps the unit systemd already loaded,
+  so a cell runs with the multiplier you meant and reports the one you did not get. After any edit:
+  `daemon-reload`, restart, re-read and sha `/proc/<MainPID>/exe`.
+- Load a co-resident model before the reranker. Starting the reranker first starves it and the other
+  server exits on a device-memory refusal mid-window.
+- The model id is build-specific: an in-tree build answers `Qwen3-Reranker-4B`, this extension
+  answers `qwen3-reranker-4b`, and `llama-server` answers whatever alias it was served with. A client
+  pinned to the wrong id measures nothing.
+- Verify a llama.cpp teardown by pid, never by a `pkill -f` pattern: a pattern that fails to match
+  silently leaves a server answering `/health` on behalf of a cell it never started.
 
-```sh
-llama-server -m <model-dir>/qwen3-reranker-4b-f16.gguf --rerank -c 8192 -ngl 99 \
-  -b 8192 -ub 8192 --parallel 1 --host 127.0.0.1 --port 8101 &
-timeout 240 curl -s --retry-connrefused --retry 80 --retry-delay 3 http://127.0.0.1:8101/health
-BASE=http://127.0.0.1:8101 STREAMS=1 REPS=4 REPEATS=3 CELL=L1x OUT=/tmp/L1x.json \
-python3 tools/rerank_stream_bench.py
-```
-
-The certified anchor numbers (2746.4, 2741.6) come from a served-HTTP probe over the
-BASE7 corpora with per-request-median accounting; that harness is not part of this repository, so
-the numbers are quoted here as recorded rather than re-runnable from a clone. Reproduce them with
-the command above on the BASE7 corpora and expect the per-request-median column, not wall clock.
-
-The model id has to match the id the server registers. This build answers `qwen3-reranker-4b` and
-returns 404 for `Qwen3-Reranker-4B`, and a 404 on every corpus leaves a probe reporting
-`measured=0/7` with exit 2 — an unqualified run against this release measures nothing.
-
-Gate on every served cell: `rank_order_identical` and `top_k_agreement`, plus `pass`/`failed`/
-`no_data`. A non-200 makes the cell `NO DATA`, and `NO DATA` is not a pass.
-
-Both axes are **tri-state**, and the summary never collapses `null` into `false`: `null` means
-not measurable (no reference installed, reference captured against different corpus bytes, no
-successful responses in the cell) and carries a `rank_axis_note` saying which. `false` means the
-server answered and ranked differently from the certified capture. Same contract on
-`fast_path`: `green` when the log holds hipBLASLt dispatches, **`red` when the cell completed
-forwards while the log holds none** — the shape that cost a wave when the fast path had been
-deleted from the build tree and GEMM fell through to the slow reference path — and `unmeasured`
-when no `COUNTERS` log was supplied. `plan_counters` reports the last `dispatches` /
-`resolutions` / `shape_reuses` / `cache_hits` snapshot the log contained. A cell whose unit dies
-mid-cell should read `CRASHED` with the journal tail attached; today the two look alike, which is an
-open gap in the bench play.
-
-## Timing hygiene
-
-- A cell must span at least one second of wall clock, and its floor must come from the
-  instrument that produced it. An 82 ms embed cell swung +/-10.8 % run-to-run while straddling its
-  floor and the gate was deciding on noise; the R1x rerank cell is ~4 x 605 ms, which is tolerable,
-  but a long-document cell needs fewer, longer windows rather than more.
-- Stamp every cell with the stance, the stance-flip time, the corpus sha256, the host git sha, and
-  the digest of the binary the unit actually execs.
-- **Attribution limit:** the certified bench client template stamps every rerank cell with
-  the digest of `/opt/gufo/bin/gufo` (the llm binary). The reranker serves
-  the reranker's release binary = `28d89e3ef620…`, a pre-release in-tree build. Until that line is
-  fixed, every rerank cell's `binary_sha256` and `run_id` field names a binary that never served a
-  request; the throughput values themselves are fine. The embed client carries the same literal and
-  is accidentally correct because embed serves the binary `SHA256SUMS` covers.
-
-### Gate floors
-
-A floor has to be stated on this instrument: a threshold near 2200 tok/s is 0.8x of the engine it
-means to protect, so it reads as a pass at 2750. Proposed values, each comfortably under the
-measured median so a real regression trips while run-to-run noise does not. Noise observed on this
-instrument: 3.74 % worst on the pre-release R1x cell, 1.46 % worst in the 2026-12-02 window:
-
-| Gate | Measured median | Proposed floor | Basis |
-|---|---|---|---|
-| Served R1x, this extension, rerank-bench stance | 2949.5 | **2500** | spread 0.37 %; per-repeat minimums not captured in that window |
-| Served R2x, this extension | 2966.8 | **2500** | spread 0.89 % |
-| Served R4x / R8x, this extension | 3037.8 / 3058.0 | **2650** | spread 1.46 % / 1.20 % |
-| Served R4x / R8x, in-tree control (pre-release build) | 2775.5 / 2784.7 | **2650** | spread 0.37 % / 0.45 % |
-| llama.cpp L1x-L8x (reference cell, not a gate on this repo) | 1413-1435 | **1350** | spread <= 0.78 % |
-| Cross-engine served ratio | 2.12-2.13x, one window | **>= 1.85x** | lowest licensed pair is R4x against 4 slots |
-| Certified probe anchor drift | -0.17 % against 2746.4 | **within +/-2 % of 2746.4** | the parity bar already in use |
-
-These are proposals, not gates: they are arithmetic on the corrected table and need the owner's
-sign-off before a pipeline treats them as pass/fail. The floors keep the values above, so they now
-sit further below the current medians than intended - re-tuning them is the owner's call.
-
-## Concurrency
-
-Measured from the rerank unit's own request log, not inferred from the client. Peak in-flight is
-the maximum of (requests received minus requests completed) inside one unit lifetime.
-
-| Cell | Streams | Peak in-flight | Median server-side duration | Completed | Aborted |
-|---|---|---|---|---|---|
-| R1x (`fdb663cc`, 2026-12-02) | 1 | not captured | not captured | 12 measured repeats | no |
-| R2x (`fdb663cc`) | 2 | not captured | not captured | 12 measured repeats | no |
-| R4x (`fdb663cc`) | 4 | not captured | not captured | 12 measured repeats | no |
-| R8x (`fdb663cc`) | 8 | not captured | not captured | 12 measured repeats | no |
-| R1x (pre-release `21d50fad`) | 1 | 1 | 601 ms | 15 | no |
-| R2x (pre-release `21d50fad`) | 2 | 2 | 1191 ms | 30 | no |
-| R4x attempt 2 (pre-release `21d50fad`) | 4 | 4 | 2329 ms | 17 | **yes** |
-| R8x (pre-release `21d50fad`) | 8 | 8 | 807 ms (2 requests) | 2 | **yes** |
-| control R4x (`28d89e3e`) | 4 | 4 | — | 48 | no |
-
-The four `fdb663cc` rows are the certified build (the patched host build with this extension at the
-certified revision) in the
-2026-12-02 window, driven from the box against the server's own request log; that window recorded
-every repeat returning 200 with `rank_order_identical` true and `top_k_agreement` 1.0, but it did not
-capture peak in-flight or per-request server duration.
-
-Two separate facts come out of this, and conflating them is the trap.
-
-1. **Admission is concurrent; execution is serial.** With `--max-connections` raised, the HTTP
-   layer genuinely admits N requests at once — peak in-flight tracked the stream count on the
-   pre-release build — while aggregate throughput barely moves: 2949.5 → 3058.0 (+3.7 %) on the
-   certified `fdb663cc…` build in that window, 2906.5 → 2871.9 (-1.2 %) on this release swept
-   today, and 2731.0 → 2733.4 (1.001x) with the in-tree
-   control reaching 2784.7 at eight streams on the pre-release one. The bottleneck is downstream of
-   admission and upstream of the GEMM: the forward-scope mutex hands the device one forward at a
-   time. `src/batch.cpp` is the coalescing funnel that merges waiting callers into one forward, and
-   no cell's telemetry yet shows a forward carrying rows from two requests. With the curve flat
-   across an 8x concurrency range in every window measured, coalescing is a **tail-latency and robustness** feature, not a
-   throughput lever: about 2 % of headroom at these concurrencies on this corpus, not the 25 % a
-   mistimed harness implies. A flat multiplier column is the expected shape, not a kernel scaling
-   failure.
-2. **Concurrent forwards sharing forward-scope state fault at three or more connections unless the
-   forward is serialized.** On the pre-release `21d50fad…`, which carries no forward lock, three
-   aborts landed in one
-   sweep window (two R4x attempts after 4 and 17 completed requests, one R8x after 2), all
-   `HSA_STATUS_ERROR_MEMORY_FAULT` in a Tensile GEMM, all `SIGABRT`; at `--max-connections 3` that
-   lineage faulted in 4 of 10 trials and every one of the 6 survivors **ranked wrong**, so the
-   silent misrank outranks the crash as a risk. The in-tree control at the same
-   `--max-connections 6` and the same 4 streams completed 48 requests clean at 2775.5 tok/s and
-   0.37 % spread, so the fault belongs to that host lineage and not to the box, the driver, or the
-   payload. Reverting the hipBLASLt Tensile plan cache change is measured, and is not the
-   fix: the hipBLAS fallback runs at 557.3 tok/s corrected (4.9x slower) and its rankings are
-   corrupted above two in-flight requests. What is landed here is the forward-scope mutex
-   (the mutex build, `device_mutex_` held across the whole forward in `src/hip/runner.cpp`), the
-   serialization the upstream contract asks the runner for: with it in the build the served path is
-   clean and correctly ranked **to 16 concurrent connections** — 486 of 486 requests, zero faults,
-   `rank_order_identical` true in all 40 trials at `--max-connections` 2/3/4/8/16, on a device
-   running nothing else. The throughput cells on that build have since landed: R4x 3037.8 and R8x
-   3058.0 tok/s, both PASS. What remains **NOT MEASURED** is concurrency above two with a second
-   model co-resident. Full triage:
-   [README.md](../README.md#known-limits).
-
-`gufo serve rerank` exposes no slot or context knob on this branch — no `--sessions`, no
-`--parallel` — so the only engine-side multiplier lever that exists is `--max-connections`, set by
-the rerank-bench stance rule (1 at one stream, else streams + 2). `--max-length 8192` and
-`--max-batch-tokens 8192` were held constant. The runner reads `--max-batch-tokens` once at
-construction and clamps it into the 8192-row scratch set, so 8192 is both the requested and the
-effective budget; the funnel reads that budget per batch, so a smaller value splits work across
-more, narrower forwards.
-
-### llama.cpp slot attribution
-
-All four L rows are attributable to their slot count: the runner reads the `--parallel` value off
-the PID actually listening on `:8101`, refuses the cell (`exit 1`, "cell not run") unless it equals
-the requested N, and proves the server dead afterwards (`pgrep -x llama-server` blank). That gate
-exists because a `pkill -f "llama-server.*8101"` teardown fails to match silently and can leave a
-stale server answering `/health` on behalf of a cell it never started. llama.cpp is flat across
-1-8 slots (1413-1432): a rerank request is one forward over the 16-document batch, so its slot
-parallelism never engages. Verify teardown by pid
-(`pgrep -c -f "[l]lama.cpp/bin/llama-server"`), never by a `pkill -f` pattern.
-
-### Operational traps that destroyed cells in this sweep
-
-- **`set-formation` re-renders the unit and execs the old release.** Multipliers were changed by
-  editing the server's systemd drop-in directly. Editing
-  it without `systemctl daemon-reload` silently keeps the unit systemd already has loaded: the intended
-  control R8x ran `--max-connections 6` against 8 streams and was discarded rather than reported.
-  After any drop-in edit: `daemon-reload`, restart, then re-read `/proc/<MainPID>/exe` and sha it.
-- **Restore order is load-bearing.** Starting the reranker before the llm starves it and the llm
-  exits with an out-of-device-memory error naming the context it wanted and the memory it found.
-  Load the llm first, then the reranker.
-- **Model id casing differs by build.** The in-tree binary answers `Qwen3-Reranker-4B` and answers
-  `model_not_found` for the lowercase id; the extension build answers `qwen3-reranker-4b`, which is
-  what `extension.json` declares. A client pinned to one id fails silently against the other.
-- **No thermal capture.** The thermal-logging unit is not wired into this sweep, so per-cell GPU
-  temperature is unrecorded — moot for a flat curve, live for any future 2x-vs-4x claim.
+`REFERENCE=` (empty) measures throughput only; leaving it pointed at `bench/` is what keeps the rank
+gate live. Stamp each cell with the corpus sha256 and the digest of the binary the server actually
+execs (`sha256sum /proc/<MainPID>/exe`) — a cell that cannot name its binary cannot be reproduced.
+Set `GUFO_HIPBLASLT_PLAN_CACHE` to `plans/gfx1151-quantized-ladder.bin` or you are measuring
+untuned GEMM resolution, which is a different engine.

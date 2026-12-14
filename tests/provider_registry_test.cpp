@@ -33,7 +33,7 @@ void Check(bool condition, const char* what) {
 }
 
 constexpr const char* kProviderId = "qwen3-reranker-4b";
-constexpr std::string_view kAcceptedRoot = "/model-store/qwen3-reranker-4b";
+constexpr std::string_view kAcceptedRoot = "/opt/models/gufo/qwen3-reranker-4b";
 
 // A runner with no device behind it: enough of the ABI to prove the factory
 // handed back a usable object. Every real code path is adapter_test's job.
@@ -107,7 +107,7 @@ void TestRegisterFindProbe() {
       gufo::ext::ProbeRerankProvider(kAcceptedRoot);
   Check(probed != nullptr && probed->id == kProviderId,
         "ProbeRerankProvider must select the provider whose probe accepts");
-  Check(gufo::ext::ProbeRerankProvider("/model-store/other") == nullptr,
+  Check(gufo::ext::ProbeRerankProvider("/opt/models/other") == nullptr,
         "ProbeRerankProvider must return null when no probe accepts");
 
   std::string error;

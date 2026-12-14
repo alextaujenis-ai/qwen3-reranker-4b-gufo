@@ -3,19 +3,19 @@
 How to compile, test, and run this extension. The short version, if you want it in four lines:
 
 ```sh
-cmake -S gufo -B gufo/build -DGUFO_EXTENSION_DIRS="$PWD/qwen3-reranker-4b-gufo" -DBUILD_TESTING=ON
-cmake --build gufo/build
-ctest -L cpu --test-dir gufo/build                   # 9 flavors, no GPU needed
-python3 -m unittest discover -s tests/harness        # bench harness self-tests, stdlib only
+cmake -B build -DGUFO_EXTENSION_DIRS=$PWD -DBUILD_TESTING=ON
+cmake --build build
+ctest -L cpu --test-dir build
+python3 -m unittest discover -s tests/harness
 ```
 
 ## What you need
 
 | | |
 |---|---|
-| Host source | Gufo from [`pr/qwen3-reranker-4b`](https://github.com/alextaujenis-ai/gufo/tree/pr/qwen3-reranker-4b) — see [Support](docs/SUPPORT.md) for what is supported and why stock releases fail |
+| Host source | A stock Gufo checkout — release `v0.42.0` is what this extension is built against. No fork is needed: packed-document attention is compiled into the extension. See [Support](docs/SUPPORT.md) |
 | GPU | AMD `gfx1151`, Linux |
-| Runtime | ROCm 10.1 |
+| Runtime | ROCm 10.1 with the HIP 7.16 runtime (`libamdhip64.so.7.16`) |
 | Build | CMake 3.21 or newer (gufo's floor), `ninja` or `make`, a HIP-capable compiler on `PATH` |
 | Weights | `Qwen/Qwen3-Reranker-4B` at the revision in `models.lock.json` — fetched, never bundled |
 | Python | 3 only, standard library. The bench and test tools pull nothing from the network |
@@ -23,27 +23,34 @@ python3 -m unittest discover -s tests/harness        # bench harness self-tests,
 ## 1. Get the host
 
 ```sh
-git clone --branch pr/qwen3-reranker-4b https://github.com/alextaujenis-ai/gufo gufo
+git clone https://github.com/gufo-org/gufo gufo
+git -C gufo checkout v0.42.0
 ```
 
-A stock checkout does not work here: the packed-document row-key attention windows this extension
-calls are extra defaulted parameters on gufo's `gufo::hip::Launch*` entry points, so the symbol
-names differ and a stock host **fails at link time**. That failure is the safe direction — the
-wrong-scores alternative is documented in [ASSUMPTIONS.md](docs/ASSUMPTIONS.md) A2.
+A stock checkout is the host. The three attention entry points that carry the packed-document
+row-key windows are compiled into this extension (`src/hip/kernels/*.hip`, namespace
+`gufo::qwen3_reranker::hip`), so the host only has to supply the eight launches listed in
+`src/hip/portable/ops.hpp`, and every declaration there is byte-identical to its stock
+counterpart. After a build, the link proof shows that split:
+
+```sh
+EXT_SO=$(find build -name 'libgufo_qwen3_reranker_4b_hip.so' | head -1)
+nm -D --undefined-only "$EXT_SO" | grep -c 'gufo::hip::Launch'   # 8, and none of them attention
+nm -D --defined-only "$EXT_SO" | grep -c 'qwen3_reranker::hip::Launch'   # 3, defined here
+```
+
+An undefined `gufo::hip::LaunchBatchedAttention`, `LaunchQwenWmmaAttention` or
+`LaunchBatchedFusedQKNormRoPEKvWrite` means the extension is binding the host's attention kernels
+again, which is the ODR hazard the extension namespace exists to prevent.
 
 ## 2. Configure and build
 
-Run these from the directory that holds both checkouts, so the paths resolve as written:
+From the Gufo checkout, with this repository beside it:
 
 ```sh
-cmake -S gufo -B gufo/build -DGUFO_EXTENSION_DIRS="$PWD/qwen3-reranker-4b-gufo" -DBUILD_TESTING=ON
-cmake --build gufo/build --target gufo
+cmake -B build -DGUFO_EXTENSION_DIRS=$PWD -DBUILD_TESTING=ON
+cmake --build build --target gufo
 ```
-
-- `GUFO_EXTENSION_DIRS` is how gufo finds an extension tree, and it is a **semicolon-separated**
-  cache list (`cmake/GufoExtensionDiscovery.cmake:8`): several roots go in one variable as
-  `"$PWD/a;$PWD/b"`. Every entry is an absolute path; a relative or wrong directory does not error
-  at configure, the extension is simply absent from `gufo extension list`.
 
 - `GUFO_EXTENSION_DIRS` is how gufo finds an extension tree. Pass an absolute path, and a
   comma-separated list to build several at once.
@@ -57,8 +64,8 @@ cmake --build gufo/build --target gufo
 ## 3. Prove it is compiled in
 
 ```sh
-./gufo/build/gufo extension list
-./gufo/build/gufo diagnose --section extensions
+./build/gufo extension list
+./build/gufo diagnose --section extensions
 ```
 
 Both name `qwen3_reranker_4b`. If the extension is missing from that list, the configure did not
@@ -79,27 +86,38 @@ declare answer-token ids 9693 and 2152; anything else is rejected at the probe, 
 
 ```sh
 export GUFO_HIPBLASLT_PLAN_CACHE=$PWD/plans/gfx1151-quantized-ladder.bin
-./gufo/build/gufo serve rerank --model /path/to/qwen3-reranker-4b --host 127.0.0.1 --port "$PORT"
+export GUFO_DISPATCH_TELEMETRY=1
+./build/gufo serve rerank --model /path/to/qwen3-reranker-4b --host 127.0.0.1 --port "$PORT"
 ```
 
 `/ready` answers 200 when the checkpoint is loaded. The plan cache is optional — see
 [`plans/README.md`](plans/README.md) for what it buys and what happens without it.
 
+With telemetry on, start-up prints
+`gufo.dispatch event=hipblaslt plan_cache instance=rerank_ext status=loaded records=25 shapes=5` and each
+forward prints `gufo.dispatch event=attention route=wmma launches_fwd=36 layers=36 rows=256`. Leave it at
+`0`, the shipped unit's default, and neither line appears.
+
+`gufo serve rerank` accepts `-m/--model`, `--served-model-name`, `-i/--host`, `-p/--port`,
+`--max-connections`, `--max-request-bytes`, `--log-level`, `-v/--verbose`, `--instruction`,
+`--max-batch-tokens` and `--max-length`. Anything else returns `error: unexpected argument` naming the flag —
+`--log-progress` among them, which the host has never accepted.
+
 ## 6. Test tiers
 
 | Command | Needs | Covers |
 |---|---|---|
-| `ctest -L cpu --test-dir gufo/build` | nothing but the build | 9 flavors: config, length policy, pack plan, probe, provider registry, batch, frame, tokenizer, loader |
-| `ctest -L hip --test-dir gufo/build` | the `gfx1151` GPU | 3 flavors: failure class, adapter, runner score |
-| `ctest -L qwen3-reranker-4b --test-dir gufo/build` | both | all 12 |
+| `ctest -L cpu --test-dir build` | nothing but the build | 10 flavors: config, length policy, pack plan, probe, provider registry, batch, frame, tokenizer, loader, plan database |
+| `ctest -L hip --test-dir build` | the `gfx1151` GPU | 6 flavors: failure class, adapter, runner score, tuned GEMM, attention refusal, attention WMMA shape |
+| `ctest -L qwen3-reranker-4b --test-dir build` | both | all 16 |
 | `python3 -m unittest discover -s tests/harness` | python 3 | 88 self-tests over the three bench tools, no server, ~15 s |
 
-Labels are set in `extension.cmake`; the 12 `ctest` names there are exactly the 12 entries in
-`extension.json`, and a flavor added to one needs the other.
+Labels are set in `extension.cmake`; the 16 `ctest` names there — ten from the CPU block, six from the HIP
+block — are exactly the 16 entries in `extension.json`, and a flavor added to one needs the other.
 
-**Skip codes.** `tokenizer` and `loader` exit 77 (skip) when the checkpoint is absent, and
-`runner_score` exits 77 without the device — a machine that never provisioned the model reports
-skipped, not green. `frame` is deliberately *not* a skip: its fixture ships in
+**Skip codes.** `tokenizer` and `loader` exit 77 (skip) when the checkpoint is absent, and `runner_score`,
+`tuned_gemm` and `attention_wmma_shape` each exit 77 without the device and run serially when it is present
+— a machine that never provisioned the model or the GPU reports skipped, not green. `frame` is deliberately *not* a skip: its fixture ships in
 `tests/fixtures/`, so a missing fixture is a real failure rather than a green run over bytes that
 were never compared. Override the fixture with `GUFO_RERANK_FRAME_FIXTURE=/path/to/file`.
 
@@ -128,7 +146,8 @@ engines: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 | Symptom | Cause |
 |---|---|
 | `ctest: No tests were found` | configured without `-DBUILD_TESTING=ON` |
-| undefined symbols on `gufo::hip::Launch*` | host is not `pr/qwen3-reranker-4b`; a stock release lacks the row-key parameters |
+| undefined symbols on `gufo::hip::Launch*` | the host checkout predates the release those eight declarations were taken from — a mangled `Launch*` name covers every parameter, so host and `src/hip/portable/ops.hpp` must agree |
+| undefined symbols on `gufo::qwen3_reranker::hip::Launch*` | the HIP tier compiled out (`ENGINE_ENABLE_HIP=OFF`, or ROCm not on `PATH`), so `src/hip/kernels/*.hip` never built |
 | `unexpected argument '--max-batch-tokens'` | the extension is not compiled into that binary — check step 3 |
 | `gufo extension list` is empty | `GUFO_EXTENSION_DIRS` was not passed, or not as an absolute path |
 | HIP tier missing but the GPU-free half built | `ENGINE_ENABLE_HIP=OFF`, or ROCm not on `PATH` |

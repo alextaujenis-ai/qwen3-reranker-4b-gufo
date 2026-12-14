@@ -129,7 +129,7 @@ def evaluate_fast_path(counters, forwards_ok):
     if counters is None:
         return ("unmeasured", "no plan-counter log (COUNTERS unset or unreadable), so the "
                               "hipBLASLt fast path is unverified - capture with "
-                              "journalctl -u <reranker-unit> | grep hipblaslt")
+                              "journalctl -u gufo-rerank | grep hipblaslt")
     if forwards_ok == 0:
         return "unmeasured", "no completed forwards in this cell to judge"
     if not counters.get("dispatches"):

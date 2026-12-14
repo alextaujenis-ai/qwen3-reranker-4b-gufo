@@ -18,9 +18,9 @@ void Check(bool condition, const char* message) {
   }
 }
 
-// Pinned values from Qwen/Qwen3-Reranker-4B revision
-// 22e683669bc0f0bd69640a1354a6d0aebcfeede5, read from that checkpoint's
-// config.json.
+// Pinned values read from the Strix Halo host
+// /opt/models/gufo/qwen3-reranker-4b/config.json (revision
+// 22e683669bc0f0bd69640a1354a6d0aebcfeede5).
 // Rewrites one exact `"key": value` pair inside the frozen config text.
 std::string ConfigWith(const std::string& from, const std::string& to) {
   std::string text = R"json({

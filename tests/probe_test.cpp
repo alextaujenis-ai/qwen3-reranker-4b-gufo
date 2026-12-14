@@ -23,8 +23,9 @@ void Check(bool condition, const char* message) {
 }
 
 // The pinned config.json of Qwen/Qwen3-Reranker-4B revision
-// 22e683669bc0f0bd69640a1354a6d0aebcfeede5, as quoted in the
-// runtime-1.4 capture record.
+// 22e683669bc0f0bd69640a1354a6d0aebcfeede5, read from the Strix Halo host
+// /opt/models/gufo/qwen3-reranker-4b/config.json (quoted in
+// the operator's runtime-1.4 capture record).
 constexpr const char* kConfig = R"json(
 {
   "architectures": ["Qwen3ForCausalLM"],

@@ -8,11 +8,11 @@
 // ABI note: this file drove the in-tree ext::RerankRunner (Score/ScoreRows on
 // the runner). That interface is gone -- upstream v0.38.0 ships Rerank() with
 // multimodal input, and the row view is now extension-internal (src/adapter.hpp).
-// The assertions are unchanged in substance; only the door moved down one
-// level, which is also what removed the WMMA launch-count assertion: that
-// counter is declared in a gufo-private header this extension does not vendor,
-// so the matrix-core route is evidenced here by the forward and layer counts
-// the scorer does export.
+// The assertions are unchanged in substance; only the door moved down one level.
+// The matrix-core route is asserted through `RerankWmmaLaunches`, the counter of
+// the attention kernel this extension owns (`src/hip/kernels/attention_wmma.hip`),
+// because the two attention routes answer within the same tolerance and only the
+// launch count says which one served.
 
 #include <algorithm>
 #include <cmath>
@@ -51,7 +51,7 @@ int Skip(const std::string& reason) {
 // every projection GEMM, and hipBLAS answers a different M with a different
 // accumulation order. The contract this lane ships is rank parity, and this
 // tolerance is what the measured table below is checked against. Pinned at
-// twice the worst per-document delta measured on the WMMA route on the gfx1151 host:
+// twice the worst per-document delta measured on the WMMA route on the Strix Halo host:
 // 0.0778 observed max_logit_delta (2026-11-23), so a packed forward may move a logit by half
 // that and still be the same ranking.
 constexpr float kPackedLogitTolerance = 1.6e-1F;
@@ -66,7 +66,7 @@ constexpr float kAnchorSeparationFloor = 8.0F;
 // shortest assembled sequence is well under 100 tokens, so this is roomy.
 constexpr std::size_t kOverCapRows = 32;
 
-// The five documents staged on the gfx1151 host as /tmp/rerank-5doc.json, in order.
+// The five documents staged on the Strix Halo host as /tmp/m0-5doc.json, in order.
 const char* const kCorpus[] = {
     "Machine learning is a subset of artificial intelligence focused on "
     "algorithms that learn from data.",
@@ -143,11 +143,9 @@ std::vector<reranker::RerankLogits> Pick(
 int main(int argc, char** argv) {
   const bool diag = argc > 1 && std::string(argv[1]) == "--diag";
 
-  const char* dir = std::getenv("GUFO_QWEN3_RERANKER_DIR");
-  if (dir == nullptr || *dir == '\0') {
-    return Skip("GUFO_QWEN3_RERANKER_DIR names no checkpoint directory");
-  }
-  const std::string root = dir;
+  const char* dir = std::getenv("GUFO_QWEN3_RERANKER_4B_DIR");
+  const std::string root =
+      dir != nullptr && *dir != '\0' ? dir : "/opt/models/gufo/qwen3-reranker-4b";
   if (!std::filesystem::exists(std::filesystem::path(root) / "config.json")) {
     return Skip("no checkpoint at " + root);
   }
@@ -228,6 +226,7 @@ int main(int argc, char** argv) {
     reranker::RunnerStatus status{reranker::RunnerStatus::kOk};
     std::string score_error;
     const std::size_t forwards_before = reranker::RerankForwardCount(*scorer);
+    const std::uint64_t wmma_before = reranker::RerankWmmaLaunches(*scorer);
     const std::vector<reranker::RerankLogits> logits =
         scorer->ScoreRows(all_rows, &status, &score_error);
     Check(status == reranker::RunnerStatus::kOk, score_error.c_str());
@@ -243,6 +242,18 @@ int main(int argc, char** argv) {
     // One ScoreRows call is one device forward by contract; the pack planner
     // lives in the adapter, so the count cannot be split here.
     Check(forwards == 1, "one ScoreRows call did not cost one device forward");
+
+    // The route this checkpoint is served by. The WMMA kernel and the scalar
+    // fallback answer within the same tolerance, so no score can tell them
+    // apart -- the launch count can, and it must show one matrix-core launch per
+    // layer per forward. Stub the launcher call in ForwardPack and this check is
+    // the one that fails: that is the removal proof for the matrix-core route.
+    const std::uint64_t wmma_launches =
+        reranker::RerankWmmaLaunches(*scorer) - wmma_before;
+    std::cout << "wmma attention launches this forward=" << wmma_launches << '\n';
+    Check(wmma_launches == forwards * reranker::RerankLayerCount(*scorer),
+          "the forward did not run one WMMA attention launch per layer - it "
+          "fell back to the scalar kernel");
 
     // Rank parity against the same documents scored one at a time: the
     // separation this model shows on a relevant/irrelevant corpus is large,
@@ -284,6 +295,88 @@ int main(int argc, char** argv) {
     Check(top_gap >= kAnchorSeparationFloor,
           "the top two documents are too close for a rank assertion to mean "
           "anything; re-stage the corpus rather than loosening the floor");
+  }
+
+  // ---- A served-width pack dispatches through the tuned route ----
+  //
+  // The R-cells run packs of ~1.5k rows, where every packed projection sits
+  // inside the arena's admitted regime (rows > 1, m and k at or above 1024).
+  // This is the feature rung for the extension-owned hipBLASLt route: it
+  // enters through `ScoreRows`, the same door every other assertion in this
+  // file uses, and pins that a served-width pack moves every projection of
+  // every layer through the extension's own instance — seven plans settled
+  // (heuristic on first sight, memo replay at a new pack length), the other
+  // layers of the same shape served from installed plans. Stubbing the tuned
+  // attempt out of `LaunchProjection` fails this assertion: that is the
+  // removal proof for the route.
+  {
+    std::string long_body;
+    for (int repeat = 0; repeat < 40; ++repeat) {
+      long_body +=
+          "The quarterly report summarizes revenue, churn, and pipeline "
+          "growth across the regions, with commentary on each metric. ";
+    }
+    std::vector<reranker::RerankRow> wide;
+    wide.reserve(5);
+    for (std::size_t index = 0; index < 5; ++index) {
+      wide.push_back(reranker::RerankRow{.query = kQuery,
+                                         .instruction = kDefaultInstruction,
+                                         .text = long_body + std::to_string(index),
+                                         .max_length =
+                                             reranker::kMaxRerankSequenceTokens});
+    }
+    std::vector<const reranker::RerankRow*> pointers;
+    pointers.reserve(wide.size());
+    for (const reranker::RerankRow& row : wide) {
+      pointers.push_back(&row);
+    }
+    const std::vector<std::size_t> widths = scorer->AssembledLengths(pointers);
+    std::size_t pack_rows = 0;
+    for (const std::size_t width : widths) {
+      pack_rows += width;
+    }
+    Check(pack_rows >= 1024,
+          "the wide corpus must produce a pack at or above the admitted m/k "
+          "boundary or this assertion proves nothing");
+    const auto before = reranker::RerankTunedGemmCounters(*scorer);
+    reranker::RunnerStatus status{reranker::RunnerStatus::kOk};
+    std::string error;
+    const std::vector<reranker::RerankLogits> wide_logits =
+        scorer->ScoreRows(pointers, &status, &error);
+    Check(status == reranker::RunnerStatus::kOk, error.c_str());
+    Check(wide_logits.size() == wide.size(),
+          "one logit pair per wide document");
+    const auto after = reranker::RerankTunedGemmCounters(*scorer);
+    const std::size_t projections_per_forward =
+        7 * reranker::RerankLayerCount(*scorer);
+    const std::uint64_t dispatch_delta =
+        after.dispatches - before.dispatches;
+    const std::uint64_t settled_delta = after.heuristic_resolutions -
+                                       before.heuristic_resolutions +
+                                       after.shape_reuses -
+                                       before.shape_reuses;
+    const std::uint64_t served_delta = dispatch_delta - settled_delta;
+    std::cout << "tuned route wide pack: rows=" << pack_rows
+              << " dispatches=" << dispatch_delta
+              << " settled=" << settled_delta
+              << " plan_cache_hits=" << served_delta << '\n';
+    Check(dispatch_delta == projections_per_forward,
+          "a served-width pack must dispatch every packed projection of "
+          "every layer through the tuned route");
+    // Seven projections share five distinct (m, k) shapes (q 4096x2560,
+    // k+v 1024x2560, o 2560x4096, gate+up 9728x2560, down 2560x9728), so a
+    // forward that is the first tuned work in the process settles exactly
+    // five shapes and serves every remaining dispatch from the installed
+    // plan - asserted against the counter the operator greps, not against
+    // its own defining expression.
+    Check(settled_delta == 5,
+          "the seven projections share exactly five (m, k) shapes, each "
+          "settling once (heuristic first sight, memo replay afterwards)");
+    const std::uint64_t cache_hits_delta =
+        after.cache_hits - before.cache_hits;
+    Check(cache_hits_delta == dispatch_delta - settled_delta &&
+              cache_hits_delta > 0,
+          "the remaining dispatches are counted as plan-cache hits");
   }
 
   // ---- A fused CROSS-REQUEST forward answers each request on its own terms ----

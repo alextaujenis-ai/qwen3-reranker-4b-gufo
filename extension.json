@@ -2,7 +2,7 @@
   "schema": 1,
   "name": "qwen3_reranker_4b",
   "version": "0.1.0",
-  "api_version": ">= 0.3.57",
+  "api_version": ">= 0.3.92",
   "entry": "qwen3_reranker_4b_register",
   "registration_target": "gufo_qwen3_reranker_4b",
   "depends": [],
@@ -175,6 +175,33 @@
         "testing"
       ],
       "role": "test"
+    },
+    "qwen3_reranker_4b_tuned_gemm_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
+    "qwen3_reranker_4b_plan_database_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "qwen3_reranker_4b_attention_refusal_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
+    "qwen3_reranker_4b_attention_wmma_shape_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
     }
   },
   "licenses": [
@@ -257,6 +284,26 @@
     {
       "target": "qwen3_reranker_4b_runner_score_test",
       "ctest": "qwen3_reranker_4b_runner_score_test",
+      "check_pr": true
+    },
+    {
+      "target": "qwen3_reranker_4b_tuned_gemm_test",
+      "ctest": "qwen3_reranker_4b_tuned_gemm_test",
+      "check_pr": true
+    },
+    {
+      "target": "qwen3_reranker_4b_plan_database_test",
+      "ctest": "qwen3_reranker_4b_plan_database_test",
+      "check_pr": true
+    },
+    {
+      "target": "qwen3_reranker_4b_attention_refusal_test",
+      "ctest": "qwen3_reranker_4b_attention_refusal_test",
+      "check_pr": true
+    },
+    {
+      "target": "qwen3_reranker_4b_attention_wmma_shape_test",
+      "ctest": "qwen3_reranker_4b_attention_wmma_shape_test",
       "check_pr": true
     }
   ],

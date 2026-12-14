@@ -202,11 +202,11 @@ class CertifyReference(unittest.TestCase):
         report = json.loads(proc.stdout)
         self.assertEqual((proc.returncode, report["verdict"]), (0, "CERTIFIED"))
         self.assertEqual(report["reference_sha256"],
-                         "8fde0c4d0637333b42be557db4e58534ed23a7bfdedfeedf9e1c2efcc5282891")
+                         "24f4594ce51489e1c653ee05d24ef032594813a737639391efa71a47a58189da")
 
     def test_verify_accepts_the_expected_sha(self):
         proc = self.run_tool("verify", "--expect-sha256",
-                             "8fde0c4d0637333b42be557db4e58534ed23a7bfdedfeedf9e1c2efcc5282891")
+                             "24f4594ce51489e1c653ee05d24ef032594813a737639391efa71a47a58189da")
         report = json.loads(proc.stdout)
         self.assertEqual((proc.returncode, report["verdict"]), (0, "CERTIFIED"))
 

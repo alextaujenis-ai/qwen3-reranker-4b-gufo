@@ -2,10 +2,12 @@
 #define GUFO_QWEN3_RERANKER_HIP_RUNNER_HPP_
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 
 #include "src/adapter.hpp"
+#include "src/hip/tuned_gemm.hpp"
 
 namespace gufo::qwen3_reranker {
 
@@ -37,6 +39,20 @@ namespace gufo::qwen3_reranker {
 /// layer per forward, so a test can pin the launch delta instead of accepting
 /// any non-zero count. Zero for a scorer that is not the HIP scoring runner.
 [[nodiscard]] std::size_t RerankLayerCount(const RowScorer& scorer);
+
+/// Cumulative WMMA attention launches of the scorer: one per transformer layer
+/// per forward on the matrix-core route, and zero for a forward the scalar
+/// fallback served. The two routes score within the same tolerance, so this is
+/// the only number that says which one ran. Zero for a scorer that is not the HIP
+/// scoring runner.
+[[nodiscard]] std::uint64_t RerankWmmaLaunches(const RowScorer& scorer);
+
+/// Cumulative tuned-route telemetry of the scorer's hipBLASLt instance: the
+/// packed projections either dispatch through it or fall through to hipBLAS,
+/// so a forward that scored documents with `dispatches == 0` means the tuned
+/// route is not wired. All zeros for a scorer that is not the HIP runner.
+[[nodiscard]] TunedGemmCounters RerankTunedGemmCounters(
+    const RowScorer& scorer);
 
 }  // namespace gufo::qwen3_reranker
 
