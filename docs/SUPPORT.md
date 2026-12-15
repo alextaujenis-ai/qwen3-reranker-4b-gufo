@@ -67,20 +67,21 @@ the reproducible requirement is the host revision and the extension directory, n
   is measured on a **quiescent device** — the co-resident llm was stopped for the run — so
   concurrency above two with a second model on the same GPU is untested, not proven safe.
 
-  Two things stay open. A gufo-side process-wide mutex around `hipblasLtMatmul` stops the abort
+  A gufo-side process-wide mutex around `hipblasLtMatmul` stops the abort
   (20/20 green) yet still misranks at three or more connections: it is crash insurance, not a
-  correctness fix — only the forward-scope lock is. And the thread-safe Tensile plan cache upstream
-  is still owed; reverting `88f32d90` to the hipBLAS fallback is measured and is not the fix —
+  correctness fix — only the forward-scope lock is. The thread-safe Tensile plan cache is not available
+  upstream; reverting `88f32d90` to the hipBLAS fallback is measured and is not the fix —
   557.3 tok/s (4.9x slower) with corrupted rankings above two in-flight requests. If you hit a
   fault at three or more, capture `journalctl -u gufo-rerank --since -10m` and the
   `--max-connections` in force, and check whether the build carries `device_mutex_`.
-- **Cross-request coalescing is implemented; its gain is unmeasured.** The funnel in
+- **Cross-request coalescing is implemented and visible at the pack level.** The funnel in
   `src/batch.cpp` merges waiting callers into one forward, and `src/adapter.cpp:207` routes every
-  request through it. Served throughput and rank order are clean at 1, 2, 4 and 8 streams, and
-  aggregate throughput falls 31 % across that range on the served stock binary (2,177.4 → 1,500.1 tok/s,
-  median latency 0.59 s → 6.93 s). No cell's telemetry records a forward carrying rows from two
-  different requests, so coalescing is a tail-latency and robustness feature rather than a throughput
-  lever, and the decline above one stream is unattributed.
+  request through it. Served throughput and rank order are clean at 1, 2, 4 and 8 streams, and on the
+  swept build throughput climbs across that range — 2,663.8 tok/s at one stream to 2,805.1 at eight on
+  identical bytes, grid in [Benchmarks](BENCHMARKS.md). The dispatcher's pack sizes show it on the line:
+  forwards at `rows=4992` and `rows=6656`, exact multiples of the `rows=1664` pack a single request
+  produces. The route line carries a row count rather than a request id, so per-caller attribution comes
+  from the funnel's contract in `src/batch.hpp`.
 - **Cancellation is checked per pack, not mid-forward.** The funnel consults the token at entry and
   before each batch that would carry the caller's rows (`src/batch.cpp:254`), so a disconnect during
   a forward is observed after that forward's device work. `tests/adapter_test.cpp:290` asserts the

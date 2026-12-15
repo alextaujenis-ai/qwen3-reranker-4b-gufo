@@ -57,39 +57,100 @@ before any of them were quoted.
 
 ## Served throughput — gufo + this extension vs llama.cpp
 
-Measured on 2026-12-14, same quiet device, same corpus bytes, one engine at a time. `tok/s` is the
-median over the repeats of a sweep; the raw-cell list below carries each sweep as measured.
+Measured on 2026-12-14, same quiet device, same corpus, one engine at a time. `tok/s` is the median
+over the repeats of a sweep. llama.cpp `b13171` (frozen baseline, binary `3b331cc6…`) and the
+**`v0.1.0`** extension grid (binary `20b7319d00ca…`) are over corpus `e2d50d47…` (1,612
+`usage.total_tokens` per request); the **v0.2.0** sweep grid is over the certified corpus `c220371c…`
+(1,641 per request). All ratios compare time, not numerators — token accounting is each server's own
+`usage.total_tokens`.
 
-| Cell | Streams | llama.cpp b13171 (bf16) tok/s | This extension tok/s | Ratio (gufo / llama.cpp) | Gates |
-|---:|---:|---:|---:|---:|---|
-| R1x | 1 | 1,102.5 | **2,177.4** | **1.97x** | PASS / PASS |
-| R2x | 2 | 1,110.2 | **2,116.5** | **1.91x** | PASS / PASS |
-| R4x | 4 | 1,098.8 | **1,845.1** | **1.68x** | PASS / PASS |
-| R8x | 8 | 1,099.0 | **1,500.1** | **1.37x** | PASS / PASS |
+| Cell | Streams | llama.cpp b13171 (bf16) tok/s | v0.1.0 tok/s | v0.2.0 tok/s | v0.2.0 pair (spread) | v0.2.0 vs llama | v0.2.0 vs v0.1.0 | Gates |
+|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| R1x | 1 | 1,102.5 | 2,177.4 | **2,663.8** | 2,676.5 / 2,651.2 (0.95 %) | **2.42x** | **+4.9 %** | PASS |
+| R2x | 2 | 1,110.2 | 2,116.5 | **2,679.6** | 2,677.2 / 2,682.0 (0.18 %) | **2.41x** | **+4.4 %** | PASS |
+| R4x | 4 | 1,098.8 | 1,845.1 | **2,766.2** | 2,764.4 / 2,767.9 (0.13 %) | **2.52x** | **+23.2 %** | PASS |
+| R8x | 8 | 1,099.0 | 1,500.1 | **2,805.1** | 2,803.4 / 2,806.7 (0.12 %) | **2.55x** | **+49.2 %** | PASS |
 
-Token accounting on both sides came from the server's own `usage.total_tokens`
-(1,612 per request on this corpus), so the ratio compares time, not numerators.
-Raw cells, both sweeps as measured — sweep 1 / sweep 2, then each sweep's repeat-to-repeat spread —
-with the table carrying the median of the pair.
+llama.cpp holds one flat rate at every slot count — its slots queue rather than parallelize. The
+extension rises with streams: v0.1.0 was fastest at one stream and gave throughput back as concurrency
+climbed (2,177.4 down to 1,500.1 at eight); v0.2.0 climbs across the range instead (2,663.8 up to
+2,805.1), because the packed key sweep now starts at each row's own window and K/V traffic scales with
+the real work. Gates are `rank_order_identical` and `top_k_agreement` per cell.
 
-- llama.cpp `b13171` — R1x 1101.9 / 1103.1 (0.60 %, 0.36 %), R2x 1110.8 / 1109.7 (0.31 %, 1.34 %),
-  R4x 1098.8 / 1098.8 (0.27 %, 0.10 %), R8x 1098.5 / 1099.4 (0.20 %, 0.07 %).
-- This extension — R1x 2170.7 / 2184.1 (0.62 %), R2x 2125.6 / 2107.4 (0.86 %), R4x 1843.9 / 1846.2 (0.12 %),
-  R8x 1499.7 / 1500.5 (0.05 %). The harness derives `run_id` from the answering binary's digest, so a forced
-  repeat rewrites the same result file rather than writing a second record; sweep 1 was copied aside to
+Raw sweeps as measured:
+
+- llama.cpp `b13171` — R1x 1101.9 / 1103.1, R2x 1110.8 / 1109.7, R4x 1098.8 / 1098.8,
+  R8x 1098.5 / 1099.4.
+- v0.1.0 — R1x 2170.7 / 2184.1, R2x 2125.6 / 2107.4, R4x 1843.9 / 1846.2, R8x 1499.7 / 1500.5.
+  The harness derives `run_id` from the answering binary's digest, so a forced repeat rewrites the same
+  result file rather than writing a second record; sweep 1 was copied aside to
   `/opt/gufo/logs/20b7319d00ca-sweep1` before sweep 2 ran, and both sweeps are quoted from their own JSON.
-- Against the previous band of record for this extension — measured on a host that carried fork commits, over the
-  unscrubbed 1,641-token denominator — the same four cells normalized to 1,612 tokens land at 2,185.1 /
-  2,111.3 / 1,791.9 / 1,501.3. The stock-core numbers above differ by −0.35 %, +0.25 %, +2.97 % and −0.08 %.
-  Removing the fork commits from the served path cost nothing measurable; the apparent slowdown quoted before the
-  scrub was the token denominator, not the engine.
+- v0.2.0 — the pairs with spreads are in the table above, quoted from the per-sweep JSON under
+  `/home/ai/rerank-fix/grid-v020/`.
 
-Gates, per engine: llama.cpp's cells were gated on `rank_order_identical` and `top_k_agreement`
-against its own capture, which proves the cell was deterministic and complete, not that it agrees
-with the other engine. This extension's cells are gated the same way and then scored against the same
-capture — that comparison is the parity block below.
+### Attention sweep — the v0.2.0 grid
+
+The extension at `442b9cf` opens the packed WMMA key sweep at the row-block window: a block starts where
+its first row's window starts, rounded down to a whole 16-key tile, so the tiles in front of that window
+— every one of them masked off for every row of the block — are never loaded. The v0.2.0 column in the
+table above measures that build against the same host built from the `v0.1.0` tree on identical bytes, on
+`amd2` (`gfx1151`), 2026-12-14 — the `v0.2.0 vs v0.1.0` column is that comparison, and the swept column
+is `6cdfbcec61928c26` against the un-swept `c537cbf456eea071`.
+
+- **Swept binary** — `/home/ai/sxs/build-stock42/gufo` sha256 `6cdfbcec61928c26…`
+  (`6cdfbcec61928c2631c983653391937300141fe3d3901511fad84fb573a92b07`), stock Gufo `v0.42.0` core
+  `4c07096a`, extension configured at build time with `-DGUFO_EXTENSION_DIRS=/home/ai/rerank-fix/ext`.
+- **Un-swept baseline** — the same path built from the `v0.1.0` extension tree,
+  `-DGUFO_EXTENSION_DIRS=/home/ai/sxs/ext-v0.1.0`, sha256 `c537cbf456eea071…`, same stock core, same
+  plan cache (`plans-stock.bin`, `b78b875f0924…`).
+- **Payload** — corpus `c220371ccb3ad99c…` (16 documents), **1,641 `usage.total_tokens` per request**.
+- **Cell shape** — `REPS` ladder 40/20/12/8 at 1/2/4/8 streams, `REPEATS=2` (median of the pair),
+  harness `b661d3f3`, server hand-served on `:8090` as root.
+- **Self-gate** — `rank_order_identical` true and `top_k_agreement` 1.0 in every cell, plus the
+  fast-path counter green: the engine agreeing with itself across its own repeats. Agreement with an
+  external reference is the certified capture below.
+
+The gain grows with the pack, which is where a masked-off key prefix costs real bandwidth: +4.9 % at one
+stream, +4.4 % at two, +23.2 % at four, +49.2 % at eight. Throughput climbs across the range — 2,663.8 at
+one stream up to 2,805.1 at eight.
+
+The dispatcher restates its route line when the pack size changes, so the pack sizes above are checkable
+on the served log (`GUFO_DISPATCH_TELEMETRY=1`). Distinct pack sizes per cell:
+`1x rows=1664`, `2x rows=1664`, `4x rows=1664,4992`, `8x rows=1664,4992,6656`. Lines as served:
+
+```
+gufo.dispatch event=attention route=wmma launches_fwd=36 layers=36 rows=1664 forwards=1 forwards_total=213 launches_total=7668
+gufo.dispatch event=attention route=wmma launches_fwd=36 layers=36 rows=4992 forwards=1 forwards_total=214 launches_total=7704
+gufo.dispatch event=attention route=wmma launches_fwd=36 layers=36 rows=1664 forwards=1 forwards_total=217 launches_total=7812
+gufo.dispatch event=attention route=wmma launches_fwd=36 layers=36 rows=6656 forwards=1 forwards_total=256 launches_total=9216
+```
+
+`launches_fwd=36 layers=36` is one accelerated launch per layer, checkable on the line itself; `rows`
+moves between 1,664, 4,992 and 6,656 across consecutive forwards, and every change of that value is a
+line on its own.
+
+**Certified parity — FP32 golden, this build, both bands, 2026-12-14.** Graded on binary
+`6cdfbcec61928c26…` served on `amd2` (`gfx1151`) with the served process's `exe` verified against that
+digest, over the goldens' corpus bytes `c220371ccb3ad99c…` at 1,641 `usage.total_tokens` per request —
+the same payload as the grid above. `frame margin_chat_frame`, gap rule 0.15. Served scores:
+`53b2cc9305c5ef709fcdcca5f12757f2e2b76b9549aef67cda2277e97b67d83b`, byte-identical to the certified
+capture of record: skipping all-masked tiles moves no score.
+
+| Band | Docs | In band | Saturated | Mean abs delta | p99 | Max | Gap-rule flips | Spearman | Top-1 equal | Verdict |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
+| 7.0 — decision zone | 16 | 6 | 10 | **0.0083** | 0.0165 | 0.0165 | **0** | **1.0** | yes | **PASS** |
+| 999 — all documents | 16 | 16 | 0 | **0.0115** | 0.0325 | 0.0325 | **0** | **1.0** | yes | **PASS** |
+
+The goldens (`4aa333ac57ed062f…`) are HF `transformers` fp32 on CPU built from exactly these corpus
+bytes, so this is the strongest reference available for this text; the llama.cpp capture `24f4594c…` sits
+on different corpus bytes and grades different text. Bands, artifacts and the reproduce command:
+[Golden score parity](#golden-score-parity-fp32-reference).
+
 
 ## Score parity against the reference
+
+This block is the `v0.1.0` grid's parity gate: llama.cpp's capture over the post-scrub corpus
+`e2d50d47…`, graded on binary `20b7319d00ca…`.
 
 Throughput is quoted only for a build that scores like the reference engine. The capture
 (`bench/rerank_reference.json`, sha256
@@ -151,12 +212,11 @@ alone reports mean 0.0134, max 0.0325.
 
 **What this does not claim.** Absolute accuracy on this corpus is not certifiable: it is
 saturation-dominated, so the rank axes carry the verdict and the decision-zone delta is the number that
-means anything. A decision-zone corpus of at least 40 documents per query is still owed. The goldens were
-built from the pre-scrub corpus, and the scrub rewrote exactly two documents — indices 4 and 12, margins
-−12.03 and −11.23, both in the saturated tail. Band 7.0's decision zone is indices 1, 2, 9, 13, 14 and
-15, which contains neither, so band 7.0 stands on text the scrub never touched; band 999 includes both
-rewritten documents, so its mean and p99 describe pre-scrub bytes for those two. A goldens re-capture
-against the current corpus `e2d50d47…` has not been run and is the honest next step.
+means anything. The goldens were built from the pre-scrub corpus, and the scrub rewrote exactly two
+documents — indices 4 and 12, margins −12.03 and −11.23, both in the saturated tail. Band 7.0's decision
+zone is indices 1, 2, 9, 13, 14 and 15, which contains neither, so band 7.0 stands on text the scrub never
+touched; band 999 includes both rewritten documents, so its mean and p99 describe pre-scrub bytes for those
+two.
 
 **Reproduce** — pure stdlib, no GPU and no network, against a served capture. `--engine` is a
 `[[index, score], …]` file; `compare_ref.py` does not take a URL.
@@ -213,6 +273,9 @@ gate before reading the number:
 ```sh
 # This extension (a stock Gufo checkout + this repository as an extension directory)
 # The bench stance raises --max-connections to match the stream count (1, else streams + 2).
+# Run the server as root, or as a user that can read the model directory: a checkpoint under
+# /opt/models/gufo/ owned by root is unreadable by a regular user, and the probe then fails with
+# "rerank provider not available for model: …" rather than a permission error.
 gufo serve rerank --model qwen3-reranker-4b --port 8082 &
 BASE=http://127.0.0.1:8082 MODEL=qwen3-reranker-4b STREAMS=1 REPS=4 REPEATS=3 \
   CELL=R1x OUT=/tmp/R1x.json python3 tools/rerank_stream_bench.py

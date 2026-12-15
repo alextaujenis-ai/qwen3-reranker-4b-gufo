@@ -315,6 +315,9 @@ public:
   // -1 until the first forward reports, then 1 for the matrix-core route and 0
   // for the scalar fallback.
   int attention_route_state_{-1};
+  // Rows of the last reported forward, so a pack that changes size restates the
+  // route line instead of waiting out the restatement cadence.
+  std::size_t attention_rows_state_{0};
   Scratch scratch_;
   hipblasHandle_t blas_{nullptr};
   /// The extension's own hipBLASLt instance, plans, and (m, k) memo. Created
@@ -741,19 +744,22 @@ void Qwen3RerankerRunner::ReportAttentionRoute(std::uint64_t launches_before,
       rr::WmmaAttentionLaunchCount() - launches_before;
   wmma_launches_ += forward_launches;
   const int route = forward_launches > 0 ? 1 : 0;
-  // Every route change, in either direction, plus a restatement every
-  // `kAttentionTelemetryEveryForwards` forwards while the route holds, so a
-  // served gate sees the route under its own traffic rather than only at startup.
+  // Every route change, in either direction, every change of pack size, plus a
+  // restatement every `kAttentionTelemetryEveryForwards` forwards while nothing
+  // changes, so a served gate sees the route under its own traffic rather than
+  // only at startup.
   // The cadence reads the process-wide count: `forward_count_` is reset at the top
   // of every `ScoreRows` -- its contract is forwards-per-request, which is what
   // packing is measured by -- so it is always 1 here and a cadence built on it
   // could never fire.
   const bool route_changed = route != attention_route_state_;
+  const bool rows_changed = rows != attention_rows_state_;
   const bool due = forwards_total_ % kAttentionTelemetryEveryForwards == 0;
-  if (!route_changed && !due) {
+  if (!route_changed && !rows_changed && !due) {
     return;
   }
   attention_route_state_ = route;
+  attention_rows_state_ = rows;
   // `launches_fwd` is this forward's delta, so `launches_fwd=layers` is checkable
   // on the line itself. `forwards` is the per-request count `forward_count()`
   // reports and `forwards_total`/`launches_total` are process-wide, so the log and

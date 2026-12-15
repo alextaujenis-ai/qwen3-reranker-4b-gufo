@@ -288,6 +288,25 @@ __launch_bounds__(kWmmaThreads,
   const std::uint32_t max_visible =
       min(context_end, start_pos + query_start + kQueryRows);
 
+  // A packed batch's `row_key_begin` is non-decreasing by construction, so no
+  // row of this block sees a key earlier than its first row's window. Start the
+  // sweep at that window rounded down to a whole key tile: every tile left
+  // behind is one the mask below zeroes for all rows of the block, and an
+  // all-masked tile leaves the running max, the running sum and the accumulators
+  // at zero, so skipping it is numerically identical. The rounding down is what
+  // keeps the partial tile that straddles the window in the sweep.
+  std::uint32_t sweep_start = key_begin;
+  if (row_key_begin != nullptr && query_start < batch_size) {
+    const std::uint32_t window_floor =
+        row_key_begin[query_start] & ~(kKeys - 1u);
+    if (window_floor > sweep_start) {
+      sweep_start = window_floor;
+    }
+  }
+  if (sweep_start > max_visible) {
+    sweep_start = max_visible;
+  }
+
   // One key per lane for V, a 16-dim slice per thread. This costs a strided
   // global read but makes the transpose's LDS writes conflict-free, which is
   // worth 1.8x; a coalesced remapping was measured and is slower at depth.
@@ -355,10 +374,10 @@ __launch_bounds__(kWmmaThreads,
   ValueFragment v_cur[kValueFragments];
   uint4 k_pre[kKRegs] = {};
   ValueFragment v_pre[kValueFragments] = {};
-  load_k(key_begin, k_cur);
-  load_v(key_begin, v_cur);
+  load_k(sweep_start, k_cur);
+  load_v(sweep_start, v_cur);
 
-  for (std::uint32_t key_start = key_begin; key_start < max_visible;
+  for (std::uint32_t key_start = sweep_start; key_start < max_visible;
        key_start += kKeys) {
     // --- stage K from the registers the previous iteration prefetched
     __syncthreads();
@@ -411,7 +430,9 @@ __launch_bounds__(kWmmaThreads,
       const std::uint32_t absolute_query = start_pos + local_query;
       // Packed documents: a row sees its own document's keys and nothing
       // earlier. Without the array the window opens at zero, the unpacked
-      // behavior, and the visible-key arithmetic is unchanged.
+      // behavior, and the visible-key arithmetic is unchanged. The sweep above
+      // starts at the block's first window; this mask stays the authority on
+      // every tile it does run.
       const std::uint32_t row_begin =
           local_query < batch_size && row_key_begin != nullptr
               ? row_key_begin[local_query]
