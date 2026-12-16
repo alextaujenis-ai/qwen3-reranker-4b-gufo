@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "name": "qwen3_reranker_4b",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "api_version": ">= 0.3.92, < 0.3.93",
   "entry": "qwen3_reranker_4b_register",
   "registration_target": "gufo_qwen3_reranker_4b",

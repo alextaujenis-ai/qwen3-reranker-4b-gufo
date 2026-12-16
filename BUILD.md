@@ -1,12 +1,13 @@
 # Build
 
-How to compile, test, and run this extension. The short version, if you want it in four lines:
+How to compile, test, and run this extension. The short version:
 
 ```sh
-cmake -B build -DGUFO_EXTENSION_DIRS=$PWD -DBUILD_TESTING=ON
+git clone https://github.com/gufo-org/gufo && cd gufo && git checkout v0.42.0
+cmake -B build -DGUFO_EXTENSION_DIRS=/absolute/path/to/qwen3-reranker-4b-gufo -DBUILD_TESTING=ON
 cmake --build build
 ctest -L cpu --test-dir build
-python3 -m unittest discover -s tests/harness
+python3 -m unittest discover -s tests/harness    # from the extension clone
 ```
 
 ## What you need
@@ -39,10 +40,16 @@ re-exports each one in `gufo::qwen3_reranker::hip`. After a build, the link proo
 (`-C` demangles; the patterns below are written against demangled names):
 
 ```sh
-EXT_SO=$(find build -name 'libgufo_qwen3_reranker_4b_hip.so' | head -1)
-nm -D -C --undefined-only "$EXT_SO" | grep -c 'gufo::hip::Launch'   # 8: 4 hand-declared + 4 header-backed, none of them attention
-nm -D -C --defined-only "$EXT_SO" | grep -c 'qwen3_reranker::hip::Launch'   # 7: the 3 attention entry points + the 4 header-backed forwarders
+# Run after the configure and build in section 2.
+EXT_A=$(find build -name 'libgufo_qwen3_reranker_4b_hip.a' | head -1)
+nm -C --undefined-only "$EXT_A" | grep -c 'gufo::hip::Launch'    # 8: 4 hand-declared + 4 header-backed, none of them attention
+nm -C --defined-only "$EXT_A" | grep -c ' T .*qwen3_reranker::hip::Launch'   # 7: the 3 attention entry points + the 4 header-backed forwarders
 ```
+
+Gufo compiles extensions as static archives (`.a`), so the proof reads the archive with plain
+`nm -C` — `-D` (dynamic symbols) has no meaning for a static library and prints nothing there. The
+` T ` anchor keeps the second count on strong definitions: the two weak (`W`) `LaunchWmmaShape`
+template instantiations are internal helpers, not entry points.
 
 An undefined `gufo::hip::LaunchBatchedAttention`, `LaunchQwenWmmaAttention` or
 `LaunchBatchedFusedQKNormRoPEKvWrite` means the extension is binding the host's attention kernels
@@ -50,17 +57,18 @@ again, which is the ODR hazard the extension namespace exists to prevent.
 
 ## 2. Configure and build
 
-From the Gufo checkout, with this repository beside it:
+Configure from the Gufo checkout, pointing the extension dir at this repository's clone:
 
 ```sh
-cmake -B build -DGUFO_EXTENSION_DIRS=$PWD -DBUILD_TESTING=ON
+cd gufo
+cmake -B build -DGUFO_EXTENSION_DIRS=/absolute/path/to/qwen3-reranker-4b-gufo -DBUILD_TESTING=ON
 cmake --build build --target gufo
 ```
 
 - `GUFO_EXTENSION_DIRS` is how gufo finds an extension tree. Pass an absolute path, and a
   comma-separated list to build several at once.
 - `-DBUILD_TESTING=ON` is **not** optional. Gufo defaults it OFF
-  (`CMakeLists.txt:19`) and the extension SDK disables every `test`-role target when it is off
+  (`CMakeLists.txt:20`) and the extension SDK disables every `test`-role target when it is off
   (`cmake/GufoExtension.cmake:110`), so a default configure leaves `ctest` with nothing to run —
   a green-looking empty result.
 - Drop the HIP tier with `-DENGINE_ENABLE_HIP=OFF` if you only want to check the GPU-free half;
@@ -114,11 +122,12 @@ forward prints `gufo.dispatch event=attention route=wmma launches_fwd=36 layers=
 |---|---|---|
 | `ctest -L cpu --test-dir build` | nothing but the build | 10 flavors: config, length policy, pack plan, probe, provider registry, batch, frame, tokenizer, loader, plan database |
 | `ctest -L hip --test-dir build` | the `gfx1151` GPU | 6 flavors: failure class, adapter, runner score, tuned GEMM, attention refusal, attention WMMA shape |
-| `ctest -L qwen3-reranker-4b --test-dir build` | both | all 16 |
-| `python3 -m unittest discover -s tests/harness` | python 3 | 88 self-tests over the three bench tools, no server, ~15 s |
+| `ctest -L qwen3-reranker-4b --test-dir build` | both | all 17 entries |
+| `python3 -m unittest discover -s tests/harness` | python 3 | 121 self-tests over the three bench tools, no server, ~15 s |
 
-Labels are set in `extension.cmake`; the 16 `ctest` names there — ten from the CPU block, six from the HIP
-block — are exactly the 16 entries in `extension.json`, and a flavor added to one needs the other.
+Labels are set in `extension.cmake`; the 17 `ctest` names there — eleven from the CPU block (the
+tokenizer flavor registers two entries, one of which may skip), six from the HIP block — are exactly
+the 17 entries in `extension.json`, and a flavor added to one needs the other.
 
 **Skip codes.** `tokenizer` and `loader` exit 77 (skip) when the checkpoint is absent, and `runner_score`,
 `tuned_gemm` and `attention_wmma_shape` each exit 77 without the device and run serially when it is present

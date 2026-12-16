@@ -138,10 +138,8 @@ Security issues go to the maintainer privately rather than into a public issue.
 
 Maintained by the operator of the `gfx1151` fleet that runs this extension, as the sole user of record.
 
-Version `0.3.0` is what `extension.json` declares for this tree; it carries no tag and no GitHub
-Release of its own yet, and the published tags stop at `v0.2.0`. What is still not published is a
-registry entry and any prebuilt artifact — a source build against a stock Gufo checkout is the
-install route.
+Version `0.3.1` is what `extension.json` declares for this tree. There is no registry entry and no
+prebuilt artifact: a source build against a stock Gufo `v0.42.0` checkout is the install route.
 
 The manifest declares the host range as `api_version: ">= 0.3.92, < 0.3.93"`. The floor is the
 Extension API reported by the only host this extension has ever been built and measured on: stock

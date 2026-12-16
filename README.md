@@ -137,13 +137,19 @@ Check out a stock Gufo release, then build Gufo with this repository as an exten
 
 ```sh
 git clone https://github.com/gufo-org/gufo && cd gufo && git checkout v0.42.0
-cmake -B build -DGUFO_EXTENSION_DIRS=/absolute/path/to/qwen3-reranker-4b-gufo
-cmake --build build --target gufo
+cmake -G Ninja -B build -DGUFO_EXTENSION_DIRS=/absolute/path/to/qwen3-reranker-4b-gufo
+cmake --build build --target gufo -j
 ```
 
-`gufo extension list` and `gufo diagnose --section extensions` confirm it is compiled in. The extension is
-version `0.3.0`. A source build against a stock checkout is the install route: there is no prebuilt
-artifact to download and no registry entry.
+`./build/gufo extension list` and `./build/gufo diagnose --section extensions` confirm the extension
+is compiled into `./build/gufo`. The extension is version `0.3.1`. A source build against a stock
+checkout is the install route: there is no prebuilt artifact to download and no registry entry.
+The build needs a hipcc-capable ROCm toolchain, CMake and Ninja; allow roughly 30 minutes for the
+cold full-host build (32 cores, `-j`). Serving requires checkpoint weights first:
+`./build/gufo model install qwen3-reranker-4b`. A build directory configured under another generator
+cannot be re-configured: use a fresh one, or drop `-G Ninja` and take CMake's default. A staged weights
+directory must contain `1_LogitScore/config.json` — without it the probe rejects the checkpoint and the
+rerank provider reports unavailable.
 
 For the tuned throughput, point the server at the plan database that ships here:
 
@@ -159,10 +165,10 @@ Without it the server still serves, resolving each GEMM shape on first use — s
 `BUILD_TESTING=ON` is required — a default Gufo build compiles the tests out.
 
 ```sh
-cmake -B build -DGUFO_EXTENSION_DIRS=$PWD -DBUILD_TESTING=ON
+cmake -B build -DGUFO_EXTENSION_DIRS=/absolute/path/to/qwen3-reranker-4b-gufo -DBUILD_TESTING=ON
 cmake --build build
 ctest -L cpu --test-dir build                        # no GPU needed
-python3 -m unittest discover -s tests/harness        # bench harness self-tests, stdlib only
+python3 -m unittest discover -s tests/harness        # bench harness self-tests, run from this clone
 ```
 
 The `hip` label covers the device flavors and needs the `gfx1151` GPU; `tokenizer`, `loader` and
