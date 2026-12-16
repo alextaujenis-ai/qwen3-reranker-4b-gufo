@@ -1,10 +1,12 @@
 // Fused per-head Q/K RMSNorm + RoPE + KV-cache write for a packed rerank batch,
 // extension-owned.
 //
-// Ported verbatim from gufo-org/gufo (MIT License) at a3fecfde, path
-// `src/families/qwen/kernels/prefill_rope.hip`, retained regions :17-185
-// (kernel) and :187-204 (launcher). The unfused `BatchedRoPEKernel` /
-// `LaunchBatchedRoPE` route (:206-276) is dropped: the reranker never calls it.
+// Ported verbatim from gufo-org/gufo (MIT License) at tag `v0.42.0`
+// (`4c07096a`), path `src/families/qwen/kernels/prefill_rope.hip`, retained
+// regions: the fused kernel body (ends at :180) and
+// `LaunchBatchedFusedQKNormRoPEKvWrite` (:182-198). The unfused
+// `BatchedRoPEKernel` / `LaunchBatchedRoPE` route (:200-270) is dropped: the
+// reranker never calls it.
 // Two deliberate divergences, both recorded in the transplant map (§5, §10.7):
 // the `DeviceRope*` parameter is gone - the reranker is text-only and passes
 // null on every call, and `RopePosition(nullptr, physical, pair)` returns

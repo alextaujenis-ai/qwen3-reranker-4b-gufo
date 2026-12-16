@@ -147,6 +147,40 @@ on different corpus bytes and grades different text. Bands, artifacts and the re
 [Golden score parity](#golden-score-parity-fp32-reference).
 
 
+### The v0.3.0 grid — throughput holds, 2026-12-16
+
+`v0.3.0` changes host-side plumbing only: the public-header include swap through the device TU
+`launch_thunks`, loader validation guards, the tokenizer's two-door `Encode`/`EncodeText` frame defense,
+and the manifest and docs. No kernel math and no packed-attention path changed, so the release gate on
+throughput was "holds at or above `v0.2.0` within run noise" rather than a new speed claim. It passed,
+and every cell came in above the `v0.2.0` cell it replaces.
+
+| Cell | Streams | v0.3.0 tok/s | v0.3.0 pair (spread) | v0.3.0 vs llama | v0.3.0 vs v0.2.0 | Gates |
+|---:|---:|---:|---:|---:|---:|---|
+| R1x | 1 | **2,680.4** | 2,701.3 / 2,659.6 (1.56 %) | **2.43x** | **+0.62 %** | PASS |
+| R2x | 2 | **2,692.7** | 2,693.8 / 2,691.6 (0.08 %) | **2.43x** | **+0.49 %** | PASS |
+| R4x | 4 | **2,802.6** | 2,803.0 / 2,802.2 (0.03 %) | **2.55x** | **+1.32 %** | PASS |
+| R8x | 8 | **2,841.3** | 2,841.7 / 2,840.9 (0.03 %) | **2.59x** | **+1.29 %** | PASS |
+
+The concurrency curve keeps rising: 2,680.4 at one stream to 2,841.3 at eight, the same shape `v0.2.0`
+showed, and the `llama.cpp` column above stays the flat reference at every slot count. Gates are
+`rank_order_identical` true and `top_k_agreement` 1.0 in every cell, with the fast-path counter green.
+
+- **Binary** — the `v0.3.0` extension built against stock Gufo `v0.42.0` core, served from the
+  build tree on the box.
+- **Box and date** — `amd2` (`gfx1151`), hand-served on `:8090` as root, measured 2026-12-16.
+- **Payload** — the certified corpus `c220371ccb3ad99c…` (16 documents, 1,641 `usage.total_tokens` per
+  request), harness `b661d3f3`, `REPS` ladder 40/20/12/8 at 1/2/4/8 streams, `REPEATS=2` (median of the
+  pair).
+- **Warmed plan cache** — the serving process logged
+  `event=hipblaslt plan_cache instance=rerank_ext status=loaded records=25 shapes=5` and every
+  `plan_source` line reads `source=database`. The same binary on a cold cache (`status=not_found`,
+  `source=heuristic`) measured 2,457.5 / 2,454.9 / 2,533.6 / 2,549.2 — 8–10 % lower — so plan-cache state
+  travels with these numbers, and every published column in this file is warmed.
+- **Parity** — FP32 golden both bands PASS on this binary (decision-zone mean absolute delta **0.0083**,
+  all-document band **0.0115**, **0** gap-rule flips, Spearman **1.0**), with served scores byte-identical
+  to `v0.2.0`'s `53b2cc93…` — as expected when no kernel math moved.
+
 ## Score parity against the reference
 
 This block is the `v0.1.0` grid's parity gate: llama.cpp's capture over the post-scrub corpus

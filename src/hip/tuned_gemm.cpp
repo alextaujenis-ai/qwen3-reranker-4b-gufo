@@ -12,9 +12,10 @@
 // owns the instance, the plans, and the memo.
 //
 // Numerics contract: the descriptor, the layouts, the 16-candidate heuristic
-// request, and the two-step candidate choice replicate the host branch at
-// 6579a1e6 (hipblaslt_gemm.hip: CreateHipblasLtDescriptorPlan,
-// SelectHeuristicAlgorithm, SelectHipblasLtHeuristicRank) so the served
+// request, and the two-step candidate choice replicate gufo v0.42.0
+// (`4c07096a`), hipblaslt_gemm.hip: `CreateHipblasLtDescriptorPlan` (:151),
+// `SelectHeuristicAlgorithm` (:284) and `SelectHipblasLtHeuristicRank` (:128),
+// so the served
 // accumulation order is the one the golden parity bands were certified on.
 // The one deliberate addition is a validated memo replay. The host process
 // never re-validates a plan because it never replays across the batch axis;
@@ -46,8 +47,8 @@ namespace gufo::qwen3_reranker {
 
 namespace {
 
-// Heuristic-selection constants replicated verbatim from the host branch at
-// 6579a1e6 (hipblaslt_gemm.hip:36-40) — see THIRD_PARTY.md.
+// Heuristic-selection constants replicated verbatim from gufo v0.42.0
+// (`4c07096a`), hipblaslt_gemm.hip:36-40 — see THIRD_PARTY.md.
 constexpr std::size_t kMaxAlgorithms = 16;
 constexpr std::size_t kWideFfnThreshold = 3;
 constexpr std::size_t kLargeBatch = 256;
@@ -206,7 +207,8 @@ struct TunedProjectionGemm::Impl {
   }
 
   // The environment this process runs in, in the host tuner's exact byte
-  // order (hipblaslt_gemm.hip CurrentPlanDatabaseKey at 6579a1e6): the
+  // order (gufo v0.42.0 (`4c07096a`), hipblaslt_gemm.hip
+  // `CurrentPlanDatabaseKey` at :179): the
   // fingerprint is gcnArchName '|' name "|cu=" multiProcessorCount
   // "|wave=" warpSize "|asic=" asicRevision from hipGetDeviceProperties,
   // the versions from hipRuntimeGetVersion and hipblasLtGetVersion. Any

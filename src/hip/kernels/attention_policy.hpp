@@ -8,10 +8,14 @@
 //
 // Pinning the geometry table locally is the point, not a shortcut: this
 // extension refuses every head triple outside `kAcceleratedAttentionShapes`
-// rather than inherit a table it does not control. The rows, the WMMA tile
-// constants and the shape predicates are core's (attention_policy.hpp at
-// 55931425 + d392a9af), copied so the accelerated route re-syncs against a
-// newer gufo as a three-way diff.
+// rather than inherit a table it does not control. The rows and the shape
+// predicates are core's, from attention_policy.hpp at tag `v0.42.0`
+// (`4c07096a`): the 24/4/256 row and its constants at :21-23 and :114-117. The
+// WMMA tile constants come from attention_wmma.hip at the same ref, :124-128
+// (32 query rows over 16 keys, 2 query heads per block). The second table row,
+// 32/8/128, is this checkpoint's geometry and is the extension's own addition.
+// All of it is copied so the accelerated route re-syncs against a newer gufo as
+// a three-way diff.
 #include <array>
 #include <cmath>
 #include <cstddef>

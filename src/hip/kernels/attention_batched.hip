@@ -1,12 +1,15 @@
 // Scalar fallback attention for a packed rerank batch, extension-owned.
 //
-// Ported verbatim from gufo-org/gufo (MIT License) at a3fecfde, path
-// `src/families/qwen/kernels/attention_batched.hip`, retained regions :69-75
-// (half4 load), :76-254 (the attention kernel) and :255-330 (the launcher,
-// narrowed - see below). Dropped: `WriteBatchedKVCacheKernel` (:21-68),
-// `CausalSoftmaxKernel`, `ApplyAttentionGateKernel` and the whole hipBLAS GEMM
-// route (:331-512), which no reranker call site reaches - removing the GEMM
-// route also removes this file's hipBLAS and `ops/gemm.hpp` dependency.
+// Ported verbatim from gufo-org/gufo (MIT License) at tag `v0.42.0`
+// (`4c07096a`), path `src/families/qwen/kernels/attention_batched.hip`.
+// Retained regions, anchored on the upstream function names (the line numbers
+// are v0.42.0's): `LoadBatchedHalf4` (:68-74, half4 load),
+// `BatchedAttentionKernel` (:75-242) and `LaunchBatchedAttention` (:244-291,
+// narrowed - see below). Dropped: `WriteBatchedKVCacheKernel` (:20-67),
+// `CausalSoftmaxKernel` (:293-346), `ApplyAttentionGateKernel` (:348-357) and
+// the whole hipBLAS GEMM route `LaunchBatchedAttentionGemm` (:359-473), which
+// no reranker call site reaches - removing the GEMM route also removes this
+// file's hipBLAS and `ops/gemm.hpp` dependency.
 //
 // This is the route that scores every served rerank forward: the WMMA tile is
 // instantiated for 24/4/256 and the checkpoint is 32/8/128, so

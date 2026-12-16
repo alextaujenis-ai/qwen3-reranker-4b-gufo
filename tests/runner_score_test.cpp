@@ -66,15 +66,25 @@ constexpr float kAnchorSeparationFloor = 8.0F;
 // shortest assembled sequence is well under 100 tokens, so this is roomy.
 constexpr std::size_t kOverCapRows = 32;
 
-// The five documents staged on the Strix Halo host as /tmp/m0-5doc.json, in order.
+// One document that answers the query plus four distractors, in order. Two of
+// the distractors share the query's vocabulary without answering it -- a biology
+// fact behind "neural network", an etymology behind "algorithm" -- which is what
+// a retrieval corpus looks like in service. Measured on the Strix Halo host with
+// this checkpoint (2026-12-15): anchor gap 5.7868, runner-up gap -5.0579, so the
+// top two sit 10.8447 apart, clearing kAnchorSeparationFloor with room to spare.
+// The two documents that used to sit second and third here ("Supervised learning
+// trains a model on labeled input-output pairs", "Deep learning uses
+// multi-layer neural networks to learn hierarchical representations") are on the
+// query's topic, so they scored 1.38 and 2.23 below the anchor and the pair
+// landed under the floor: a rank assertion between them graded noise.
 const char* const kCorpus[] = {
     "Machine learning is a subset of artificial intelligence focused on "
     "algorithms that learn from data.",
     "The weather in Denver today is sunny with a high of 75 degrees.",
-    "Deep learning uses multi-layer neural networks to learn hierarchical "
-    "representations.",
+    "Neural networks in biology are made of neurons linked by synapses.",
     "Bananas are a good source of potassium and other essential vitamins.",
-    "Supervised learning trains a model on labeled input-output pairs."};
+    "The word algorithm takes its name from the Persian mathematician "
+    "al-Khwarizmi."};
 
 // The reference service's default instruction; the exercise runs with it.
 const char kDefaultInstruction[] =

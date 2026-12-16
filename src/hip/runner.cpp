@@ -40,19 +40,27 @@
 namespace gufo::qwen3_reranker {
 namespace {
 
-// The eight launches the reranker shares with stock gufo, resolved out of
-// `gufo::qwen_family`. The packed-document attention trio is NOT among them:
-// it is compiled into this extension from src/hip/kernels and lives in
-// namespace gufo::qwen3_reranker::hip, aliased below.
-using gufo::hip::LaunchBatchedEmbeddingLookup;
+// The eight launches the reranker shares with stock gufo, all of them resolved
+// out of `gufo::qwen_family`, in two groups. The four below are the ones gufo's
+// extension API declares: they arrive through this extension's own device TU
+// (`src/hip/portable/launch_thunks.hip`), which includes the public headers
+// under hipcc and forwards each call, because those headers also define device
+// code a host compiler here cannot parse.
+using gufo::qwen3_reranker::hip::LaunchBatchedEmbeddingLookup;
+using gufo::qwen3_reranker::hip::LaunchFloatToBfloat16;
+using gufo::qwen3_reranker::hip::LaunchGEMV;
+using gufo::qwen3_reranker::hip::LaunchHipblasGEMMBF16;
+// The other four are off-surface: declarations only, in `gufo::hip`, kept
+// against core's definitions and pending the owner decision recorded in
+// `src/hip/portable/ops.hpp`.
 using gufo::hip::LaunchBatchedResidualAdd;
 using gufo::hip::LaunchBatchedRMSNorm;
 using gufo::hip::LaunchBatchedSwiGLUActivation;
-using gufo::hip::LaunchFloatToBfloat16;
-using gufo::hip::LaunchGEMV;
-using gufo::hip::LaunchHipblasGEMMBF16;
 using gufo::hip::LaunchRMSNorm;
 
+// The packed-document attention trio is NOT among the eight above: it is
+// compiled into this extension from src/hip/kernels and lives in namespace
+// gufo::qwen3_reranker::hip, aliased here.
 namespace rr = gufo::qwen3_reranker::hip;
 
 constexpr std::size_t kHeadRows = 2;
@@ -480,8 +488,11 @@ void Qwen3RerankerRunner::EnsureCapacity(std::size_t rows) {
 std::vector<std::uint32_t> Qwen3RerankerRunner::Assemble(
     const std::string& instruction, const std::string& query,
     const std::string& document, std::size_t max_length) const {
+  // Request text through the text door: a control-token spelling in the
+  // instruction, query or document stays text, so the frame below is the only
+  // one in the stream. AssembledLengths prices the same door.
   std::vector<std::uint32_t> body =
-      tokenizer_->Encode(frame::ContentSlot(instruction, query, document));
+      tokenizer_->EncodeText(frame::ContentSlot(instruction, query, document));
   const std::size_t fixed_frame = frame_tokens();
   body.resize(KeptBodyTokens(body.size(), fixed_frame, max_length));
   std::vector<std::uint32_t> tokens;
@@ -498,9 +509,11 @@ std::vector<std::size_t> Qwen3RerankerRunner::AssembledLengths(
   std::vector<std::size_t> lengths;
   lengths.reserve(rows.size());
   for (const RerankRow* row : rows) {
+    // The same door as Assemble, so the length the packer and the truncation
+    // cap are priced with is the length the device stream carries.
     const std::size_t body =
-        tokenizer_
-            ->Encode(frame::ContentSlot(row->instruction, row->query, row->text))
+        tokenizer_->EncodeText(
+            frame::ContentSlot(row->instruction, row->query, row->text))
             .size();
     lengths.push_back(frame_tokens() + body);
   }
@@ -525,8 +538,7 @@ void Qwen3RerankerRunner::LaunchProjection(const void* a_bf16,
   if (tuned_->Run(a_bf16, x_bf16, y, rows, m, k)) {
     return;
   }
-  gufo::hip::LaunchHipblasGEMMBF16(blas_, a_bf16, x_bf16, y, rows, m, k,
-                                   nullptr);
+  LaunchHipblasGEMMBF16(blas_, a_bf16, x_bf16, y, rows, m, k, nullptr);
 }
 
 void Qwen3RerankerRunner::ForwardPack(

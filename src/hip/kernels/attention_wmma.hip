@@ -1,12 +1,11 @@
-// Ported verbatim from gufo-org/gufo (MIT License) at
-// `pr/qwen3-reranker-4b-v0.42.0` (= a3fecfde) plus the WMMA multi-shape pair
-// 55931425 + d392a9af ("accept the 32/8/128 reranker shape"), path
-// src/families/qwen/kernels/attention_wmma.hip: the design note below, the tile
-// constants, and the WmmaCausalAttention kernel body are that file's, line for
-// line, so a future re-sync against a newer gufo is a three-way diff. Three
-// things are extension-owned here: the namespace (gufo::qwen3_reranker::hip, so
-// these mangled names can never meet core's - see src/hip/kernels/ops.hpp), the
-// launcher signature (narrowed to the reranker's real contract), and the dropped
+// Ported verbatim from gufo-org/gufo (MIT License) at tag `v0.42.0`
+// (`4c07096a`), path src/families/qwen/kernels/attention_wmma.hip: the design
+// note below, the tile constants, and the WmmaCausalAttention kernel body are
+// that file's, line for line, so a future re-sync against a newer gufo is a
+// three-way diff. Four things are extension-owned here: the namespace
+// (gufo::qwen3_reranker::hip, so these mangled names can never meet core's - see
+// src/hip/kernels/ops.hpp), the launcher signature (narrowed to the reranker's
+// real contract), the tile parameterization described below, and the dropped
 // regions: the attention_tile.hip pack/sync forward declarations with the
 // `skip_kv_write == false` branch that reached them, and PackAttentionHeads with
 // the head-major instantiation its workspace guard drove. The reranker always
@@ -14,11 +13,17 @@
 // neither route is reachable here; the kernel template keeps its kHeadMajor
 // branches untouched so the retained body stays byte-comparable.
 //
-// What the multi-shape pair changes, and why this extension needs it: the head
-// geometry moves from file-scope constants into the `WmmaShape` parameter, and
-// every count that was written as a literal for a 256-wide head derives from it
-// instead -- above all `kDimTilesPerWave`, the 16-wide dimension tiles one wave
-// owns, which is two at head_dim 256 and one at 128. Core's table carries
+// The tile parameterization is this extension's own, and why it needs one: at
+// v0.42.0 the tile is fixed in file-scope constants (`kWmmaQueryRows = 32`,
+// `kWmmaKeys = 16` at attention_wmma.hip:124-125) and the accelerated shape
+// table carries one row, 24/4/256 (attention_policy.hpp:21-23, :114-117), so no
+// kernel is instantiated for this checkpoint's 32/8/128 head. Here the geometry
+// moves into the `WmmaShape` parameter - the tile stays 32 rows over 16 keys, and
+// every count that was written as a literal for a 256-wide head derives from the
+// shape instead, above all `kDimTilesPerWave`, the 16-wide dimension tiles one
+// wave owns, which is two at head_dim 256 and one at 128. That is what makes the
+// 32/8/128 row in `attention_policy.hpp` a compilable instantiation. Core's table
+// carries
 // Qwen3-Next and the reranker; this extension's table carries the reranker only
 // (`attention_policy.hpp`), because `IsPinnedRerankerShape` refuses any other
 // checkpoint at create, and a row here is a compiled kernel.

@@ -149,6 +149,27 @@ std::unique_ptr<Tokenizer> Tokenizer::Load(const std::filesystem::path& root,
     };
     label("no", kNoTokenId);
     label("yes", kYesTokenId);
+    // A vocabulary that cannot write the chat frame is refused rather than
+    // served with a frame that shatters into subwords at the position the
+    // scoring head reads. Ordered after the label pins so a tampered label is
+    // still reported as a tampered label, and before the vocabulary-size pin so
+    // a fixture short on words reaches this reason and not the size one.
+    if (tokenizer->specials_.empty()) {
+      Fail("tokenizer.json declares no control token, so the chat frame cannot "
+           "be assembled");
+    }
+    const auto require_frame_special = [&](std::uint32_t id, const char* role) {
+      const std::string word =
+          id < tokenizer->words_by_id_.size() ? tokenizer->words_by_id_[id]
+                                              : std::string();
+      if (word.empty() || !tokenizer->HasSpecial(word)) {
+        Fail(std::string("tokenizer.json provides no ") + role +
+             " control token (id " + std::to_string(id) +
+             "), so the chat frame cannot be assembled");
+      }
+    };
+    require_frame_special(kTurnOpenTokenId, "turn-open");
+    require_frame_special(kTurnCloseTokenId, "turn-close");
     tokenizer->vocab_size_ = static_cast<std::uint32_t>(
         tokenizer->words_by_id_.size());
     if (tokenizer->vocab_size_ != kPinnedVocabSize) {
@@ -172,7 +193,8 @@ std::unique_ptr<Tokenizer> Tokenizer::Load(const std::filesystem::path& root,
   }
 }
 
-std::vector<std::uint32_t> Tokenizer::Encode(std::string_view text) const {
+std::vector<std::uint32_t> Tokenizer::EncodeWith(std::string_view text,
+                                                bool control_tokens) const {
   std::vector<std::uint32_t> result;
   UErrorCode status = U_ZERO_ERROR;
   const auto pattern =
@@ -182,17 +204,24 @@ std::vector<std::uint32_t> Tokenizer::Encode(std::string_view text) const {
     throw std::runtime_error("invalid tokenizer regex");
   }
   while (!text.empty()) {
-    // Split at the earliest special token, BPE the plain run before it,
-    // then emit the special id and continue past it.
+    // The control door cuts the run at the earliest special token, BPEs the
+    // plain text before it, then emits the special id and continues past it.
+    // The text door never cuts: `length` stays 0, so the whole input is one
+    // plain run that NFC normalizes, passes the Split regex, and reaches the BPE
+    // in shards. A control-token spelling therefore has no path to an id - the
+    // regex separates its punctuation from its letters, and the BPE only ever
+    // emits ids for text inside the shard it is given.
     std::size_t cut = text.size();
     std::size_t length = 0;
     std::uint32_t special_id = 0;
-    for (const auto& [special, id] : specials_) {
-      const auto offset = text.find(special);
-      if (offset < cut || (offset == cut && special.size() > length)) {
-        cut = offset;
-        length = special.size();
-        special_id = id;
+    if (control_tokens) {
+      for (const auto& [special, id] : specials_) {
+        const auto offset = text.find(special);
+        if (offset < cut || (offset == cut && special.size() > length)) {
+          cut = offset;
+          length = special.size();
+          special_id = id;
+        }
       }
     }
     const auto original = icu::UnicodeString::fromUTF8(
@@ -233,6 +262,14 @@ std::vector<std::uint32_t> Tokenizer::Encode(std::string_view text) const {
     text.remove_prefix(cut + length);
   }
   return result;
+}
+
+std::vector<std::uint32_t> Tokenizer::Encode(std::string_view text) const {
+  return EncodeWith(text, true);
+}
+
+std::vector<std::uint32_t> Tokenizer::EncodeText(std::string_view text) const {
+  return EncodeWith(text, false);
 }
 
 std::string Tokenizer::DecodeToken(std::uint32_t token_id) const {

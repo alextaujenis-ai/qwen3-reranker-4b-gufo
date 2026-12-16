@@ -63,8 +63,13 @@ gufo_extension_target(
 # here, so a flavor added below needs a matching manifest entry and the reverse.
 # The GPU-free flavors run in every build; the device flavors exist only when
 # the HIP tier is enabled.
-set(skip_77_flavors tokenizer loader)
-# tokenizer and loader need the operator-supplied checkpoint, so they skip with
+set(skip_77_flavors loader)
+# tokenizer is NOT in this list: only its --checkpoint half needs the
+# checkpoint, and that half gets its own entry below carrying the skip. The
+# entry that proves the request-text door and the control-token guard runs in
+# every job, because those assertions are security behavior and a skip would let
+# a box report green without having encoded a single one.
+# loader needs the operator-supplied checkpoint, so it skips with
 # 77 rather than fail on an unprovisioned box. frame is NOT in this list: its
 # fixture is operator-supplied too, but the frame test fails when the fixture
 # is absent, so a box that never provisioned it cannot report a green run over
@@ -99,6 +104,15 @@ foreach(flavor IN ITEMS config length_policy pack_plan probe provider_registry
       COMMAND qwen3_reranker_4b_${flavor}_test)
     set_tests_properties(qwen3_reranker_4b_${flavor}_test PROPERTIES
       LABELS "cpu;models;qwen3-reranker-4b;${flavor};quality")
+    if(flavor STREQUAL "tokenizer")
+      # The checkpoint half of the same binary, as its own entry: this one may
+      # skip with 77, and it is the only half that needs the weights.
+      add_test(NAME qwen3_reranker_4b_tokenizer_checkpoint_test
+        COMMAND qwen3_reranker_4b_tokenizer_test --checkpoint)
+      set_tests_properties(qwen3_reranker_4b_tokenizer_checkpoint_test PROPERTIES
+        LABELS "cpu;models;qwen3-reranker-4b;tokenizer;quality"
+        SKIP_RETURN_CODE 77)
+    endif()
     if(flavor IN_LIST skip_77_flavors)
       set_tests_properties(qwen3_reranker_4b_${flavor}_test PROPERTIES
         SKIP_RETURN_CODE 77)
@@ -155,7 +169,10 @@ gufo_extension_hip_sources(gufo_qwen3_reranker_4b_hip
   SOURCES
     src/hip/kernels/fused_rope_kv.hip
     src/hip/kernels/attention_wmma.hip
-    src/hip/kernels/attention_batched.hip)
+    src/hip/kernels/attention_batched.hip
+    # The public qwen kernel headers carry device code, so the launchers that
+    # come from them are compiled here rather than in src/hip/runner.cpp.
+    src/hip/portable/launch_thunks.hip)
 
 # Source extensions own installation of their data and notices.
 install(FILES

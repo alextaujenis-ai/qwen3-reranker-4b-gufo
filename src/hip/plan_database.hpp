@@ -8,10 +8,15 @@
 namespace gufo::qwen3_reranker {
 
 /// One tuned algorithm record from the STRIXLT plan database written by the
-/// host's tuner (`hipblaslt_plan_database.cpp` at the core tree; its headers
-/// are outside the external-extension include allowlist, so this extension
-/// carries its own reader for the same documented byte format). Only the
-/// fields the replay path consumes are kept: the algorithm is re-established
+/// host's tuner (`hipblaslt_plan_database.cpp` at the core tree). v0.42.0 does
+/// expose core's reader on the extension surface, as
+/// `<gufo/ext/experimental/hipblaslt_plan_database.hpp>`
+/// (`include/gufo/ext/SURFACE`:30, with `LoadHipblasLtPlanDatabase` and
+/// `ResolveHipblasLtPlanDatabasePath`), but this extension carries its own
+/// reader for the same byte format: the replay path here validates the records
+/// against what its own library resolves and refuses an opaque blob it did not
+/// write. Adopting core's loader is an open follow-up, not a constraint. Only
+/// the fields the replay path consumes are kept: the algorithm is re-established
 /// from `algorithm_id` (the stable solution index), never from the opaque
 /// `algorithm_blob`, whose 24 bytes were written by the tuning process and
 /// are not the 64-byte `hipblasLtMatmulAlgo_t` a second process would need.

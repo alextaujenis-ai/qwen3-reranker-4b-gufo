@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "name": "qwen3_reranker_4b",
-  "version": "0.1.0",
-  "api_version": ">= 0.3.92",
+  "version": "0.3.0",
+  "api_version": ">= 0.3.92, < 0.3.93",
   "entry": "qwen3_reranker_4b_register",
   "registration_target": "gufo_qwen3_reranker_4b",
   "depends": [],
@@ -254,6 +254,11 @@
     {
       "target": "qwen3_reranker_4b_tokenizer_test",
       "ctest": "qwen3_reranker_4b_tokenizer_test",
+      "check_pr": true
+    },
+    {
+      "target": "qwen3_reranker_4b_tokenizer_test",
+      "ctest": "qwen3_reranker_4b_tokenizer_checkpoint_test",
       "check_pr": true
     },
     {

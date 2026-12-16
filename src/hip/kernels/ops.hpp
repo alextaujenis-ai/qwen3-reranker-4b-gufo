@@ -7,8 +7,8 @@
 // attention_batched.hip).
 //
 // These are the packed-document attention ops the reranker forwards through.
-// Their bodies are ported from gufo-org/gufo (MIT License) at
-// `pr/qwen3-reranker-4b-v0.42.0` and attributed in THIRD_PARTY.md, but they are
+// Their bodies are ported from gufo-org/gufo (MIT License) at tag `v0.42.0`
+// (`4c07096a`) and attributed in the `gufo` section of THIRD_PARTY.md, but they are
 // *definitions here*, not extern declarations: gufo's own `gufo::hip` versions
 // lack the packed-document parameters, so this extension must not bind to them.
 // Everything here therefore lives in its own namespace - a definition of a
@@ -17,8 +17,8 @@
 // linker would silently bind whichever definition it met first.
 //
 // The signatures are the reranker's real contract, not core's: a parameter the
-// reranker passes null/zero/empty on every call is gone (see THIRD_PARTY.md for
-// the list), and the packed-document parameters are required so a call that
+// reranker passes null/zero/empty on every call is gone (each porting header lists
+// its own), and the packed-document parameters are required so a call that
 // forgets them does not compile. Kernel names and bodies stay as upstream has
 // them, so a future re-sync against a newer gufo is a three-way diff.
 

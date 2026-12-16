@@ -3,7 +3,9 @@
 #include <gufo/ext/json.hpp>
 #include <gufo/ext/platform/mapped_file.hpp>
 
+#include <cmath>
 #include <fstream>
+#include <limits>
 #include <sstream>
 
 namespace gufo::qwen3_reranker {
@@ -17,6 +19,70 @@ std::uint64_t ReadLittleEndian64(const std::byte* bytes) {
     value |= static_cast<std::uint64_t>(bytes[i]) << (8U * i);
   }
   return value;
+}
+
+// Every tensor of the pinned checkpoint is BF16, so one element is two bytes.
+constexpr std::uint64_t kBf16ElementBytes = 2;
+
+// Largest shape dimension a shard header may declare. The widest tensor the
+// pinned config implies is [151669,2560]; a larger one is a crafted header
+// whose byte-length arithmetic cannot be trusted.
+constexpr std::uint64_t kMaxDimension = 1000000000ULL;
+
+/// Why a weight_map shard file name cannot be joined onto the model root, or
+/// empty when it can. Only plain relative names are accepted: a leading '/' or
+/// a ".." component would map a file outside the model directory.
+std::string ShardNameRejection(const std::string& name) {
+  if (name.empty()) {
+    return "the name is empty";
+  }
+  if (name.front() == '/') {
+    return "the name is an absolute path";
+  }
+  std::size_t start = 0;
+  while (start <= name.size()) {
+    const std::size_t slash = name.find('/', start);
+    const std::size_t stop = slash == std::string::npos ? name.size() : slash;
+    if (name.compare(start, stop - start, "..") == 0) {
+      return "the name contains a parent-directory component";
+    }
+    if (slash == std::string::npos) {
+      break;
+    }
+    start = stop + 1;
+  }
+  return {};
+}
+
+/// Whether a header number is a finite, non-negative whole number no larger
+/// than `limit`. The JSON value is a double, so casting anything else straight
+/// to an integer type is undefined behaviour.
+bool ReadExtent(double value, std::uint64_t limit, std::uint64_t* out) {
+  if (!std::isfinite(value) || value < 0.0 ||
+      value > static_cast<double>(limit) || value != std::floor(value)) {
+    return false;
+  }
+  *out = static_cast<std::uint64_t>(value);
+  return true;
+}
+
+/// Bytes a BF16 tensor of `shape` occupies, or false when the product of the
+/// dimensions - or that product doubled - overflows 64-bit arithmetic.
+bool TensorByteLength(const std::vector<std::uint64_t>& shape,
+                      std::uint64_t* out) {
+  std::uint64_t elements = 1;
+  constexpr std::uint64_t kMax = std::numeric_limits<std::uint64_t>::max();
+  for (const std::uint64_t dim : shape) {
+    if (dim != 0 && elements > kMax / dim) {
+      return false;
+    }
+    elements *= dim;
+  }
+  if (elements > kMax / kBf16ElementBytes) {
+    return false;
+  }
+  *out = elements * kBf16ElementBytes;
+  return true;
 }
 
 struct ExpectedTensor {
@@ -79,6 +145,19 @@ bool ReadJsonFile(const std::filesystem::path& path, json::Value* out,
     return false;
   }
   return true;
+}
+
+/// Renders a header number in an error message without assuming it fits an
+/// integer type.
+std::string NumberText(double value) {
+  std::ostringstream text;
+  if (std::isfinite(value) && value >= 0.0 && value < 1e18 &&
+      value == std::floor(value)) {
+    text << static_cast<unsigned long long>(value);  // NOLINT[runtime/int]
+  } else {
+    text << value;
+  }
+  return text.str();
 }
 
 std::string Describe(const std::vector<std::uint64_t>& shape) {
@@ -150,7 +229,17 @@ std::unique_ptr<Qwen3RerankerWeights> LoadQwen3RerankerWeights(
       }
       return nullptr;
     }
-    by_shard[shard_value.str()].push_back(name);
+    const std::string shard_file = shard_value.str();
+    const std::string unsafe = ShardNameRejection(shard_file);
+    if (!unsafe.empty()) {
+      if (error) {
+        *error = "weight_map entry for " + name +
+                 " names a shard outside the model directory: " + shard_file +
+                 " (" + unsafe + ")";
+      }
+      return nullptr;
+    }
+    by_shard[shard_file].push_back(name);
   }
 
   std::unordered_map<std::string, std::vector<std::uint64_t>> expected;
@@ -236,7 +325,16 @@ std::unique_ptr<Qwen3RerankerWeights> LoadQwen3RerankerWeights(
           }
           return nullptr;
         }
-        tensor_shape.push_back(static_cast<std::uint64_t>(dim.as_double()));
+        std::uint64_t extent = 0;
+        if (!ReadExtent(dim.as_double(), kMaxDimension, &extent)) {
+          if (error) {
+            *error = name + ": shape dimension " + NumberText(dim.as_double()) +
+                     " is not a whole number between 0 and " +
+                     std::to_string(kMaxDimension);
+          }
+          return nullptr;
+        }
+        tensor_shape.push_back(extent);
       }
       const auto want = expected.find(name);
       if (want != expected.end() && want->second != tensor_shape) {
@@ -253,21 +351,45 @@ std::unique_ptr<Qwen3RerankerWeights> LoadQwen3RerankerWeights(
         }
         return nullptr;
       }
-      const std::uint64_t begin =
-          static_cast<std::uint64_t>(offsets->items()[0].as_double());
-      const std::uint64_t end =
-          static_cast<std::uint64_t>(offsets->items()[1].as_double());
-      if (end < begin || payload + end > file_size) {
+      // The header-length check above guarantees `payload <= file_size`, so
+      // `file_size - payload` is the payload's size and comparing `end`
+      // against it bounds the tensor without the `payload + end` addition that
+      // could wrap. `begin <= end <= file_size - payload` likewise keeps
+      // `payload + begin` inside the mapping.
+      std::uint64_t begin = 0;
+      std::uint64_t end = 0;
+      const double begin_value = offsets->items()[0].as_double();
+      const double end_value = offsets->items()[1].as_double();
+      if (!ReadExtent(begin_value, file_size, &begin) ||
+          !ReadExtent(end_value, file_size, &end) || end < begin ||
+          end > file_size - payload) {
         if (error) {
-          *error = name + ": data offsets [" + std::to_string(begin) + "," +
-                   std::to_string(end) + "] exceed " + shard_file + " size";
+          *error = name + ": data offsets [" + NumberText(begin_value) + "," +
+                   NumberText(end_value) + "] exceed " + shard_file + " size";
+        }
+        return nullptr;
+      }
+      std::uint64_t want_bytes = 0;
+      if (!TensorByteLength(tensor_shape, &want_bytes)) {
+        if (error) {
+          *error = name + ": shape " + Describe(tensor_shape) +
+                   " implies a byte count that overflows 64-bit arithmetic";
+        }
+        return nullptr;
+      }
+      if (end - begin != want_bytes) {
+        if (error) {
+          *error = name + ": data cover " + std::to_string(end - begin) +
+                   " bytes but shape " + Describe(tensor_shape) + " x " +
+                   std::to_string(kBf16ElementBytes) +
+                   " requires exactly " + std::to_string(want_bytes);
         }
         return nullptr;
       }
       TensorView view;
       view.shape = std::move(tensor_shape);
       view.data = base + payload + begin;
-      view.bytes = end - begin;
+      view.bytes = want_bytes;
       weights->total_tensor_bytes_ += view.bytes;
       weights->tensors_.emplace(name, std::move(view));
     }

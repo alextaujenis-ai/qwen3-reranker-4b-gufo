@@ -29,14 +29,19 @@ git -C gufo checkout v0.42.0
 
 A stock checkout is the host. The three attention entry points that carry the packed-document
 row-key windows are compiled into this extension (`src/hip/kernels/*.hip`, namespace
-`gufo::qwen3_reranker::hip`), so the host only has to supply the eight launches listed in
-`src/hip/portable/ops.hpp`, and every declaration there is byte-identical to its stock
-counterpart. After a build, the link proof shows that split:
+`gufo::qwen3_reranker::hip`), so the host only has to supply the launches this extension performs.
+Four are hand-declared off-surface in `src/hip/portable/ops.hpp` — `LaunchRMSNorm`,
+`LaunchBatchedRMSNorm`, `LaunchBatchedResidualAdd`, `LaunchBatchedSwiGLUActivation` — and each
+declaration there is byte-identical to its stock counterpart. The other four — `LaunchGEMV`,
+`LaunchHipblasGEMMBF16`, `LaunchFloatToBfloat16`, `LaunchBatchedEmbeddingLookup` — are taken from
+the public qwen kernel headers by the device TU `src/hip/portable/launch_thunks.hip`, which
+re-exports each one in `gufo::qwen3_reranker::hip`. After a build, the link proof shows that split
+(`-C` demangles; the patterns below are written against demangled names):
 
 ```sh
 EXT_SO=$(find build -name 'libgufo_qwen3_reranker_4b_hip.so' | head -1)
-nm -D --undefined-only "$EXT_SO" | grep -c 'gufo::hip::Launch'   # 8, and none of them attention
-nm -D --defined-only "$EXT_SO" | grep -c 'qwen3_reranker::hip::Launch'   # 3, defined here
+nm -D -C --undefined-only "$EXT_SO" | grep -c 'gufo::hip::Launch'   # 8: 4 hand-declared + 4 header-backed, none of them attention
+nm -D -C --defined-only "$EXT_SO" | grep -c 'qwen3_reranker::hip::Launch'   # 7: the 3 attention entry points + the 4 header-backed forwarders
 ```
 
 An undefined `gufo::hip::LaunchBatchedAttention`, `LaunchQwenWmmaAttention` or
@@ -146,7 +151,7 @@ engines: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 | Symptom | Cause |
 |---|---|
 | `ctest: No tests were found` | configured without `-DBUILD_TESTING=ON` |
-| undefined symbols on `gufo::hip::Launch*` | the host checkout predates the release those eight declarations were taken from — a mangled `Launch*` name covers every parameter, so host and `src/hip/portable/ops.hpp` must agree |
+| undefined symbols on `gufo::hip::Launch*` | the host checkout predates the release those four hand-declared declarations were taken from — a mangled `Launch*` name covers every parameter, so host and `src/hip/portable/ops.hpp` must agree |
 | undefined symbols on `gufo::qwen3_reranker::hip::Launch*` | the HIP tier compiled out (`ENGINE_ENABLE_HIP=OFF`, or ROCm not on `PATH`), so `src/hip/kernels/*.hip` never built |
 | `unexpected argument '--max-batch-tokens'` | the extension is not compiled into that binary — check step 3 |
 | `gufo extension list` is empty | `GUFO_EXTENSION_DIRS` was not passed, or not as an absolute path |

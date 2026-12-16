@@ -5,11 +5,14 @@ AMD `gfx1151`. It registers a `rerank` provider, so `gufo serve rerank` answers 
 one query, N documents, one relevance score each — using the official checkpoint's own chat frame,
 scored off the `yes`/`no` rows of the language-model head.
 
-**Where it stands.** Builds and runs on a **stock Gufo `v0.42.0`** checkout — core `4c07096a`, no fork,
-no patched host — and is measured on real hardware on that host. The grid of record is **2,663.8 tok/s**
-at one stream and **2,805.1 at eight** against llama.cpp `b13171`'s flat 1,102.5 / 1,099.0 on the same
-device and the same bf16 weights (**2.42x** at one stream, **2.55x** at eight), with **0** rank-order
-flips. Against the FP32 golden reference built on CPU with HF `transformers`, served scores land inside
+**Where it stands.** Builds and runs on a **stock Gufo `v0.42.0`** checkout — core
+[`4c07096a`](https://github.com/gufo-org/gufo/commit/4c07096a292d2ae55860fab8996bac94c3f8f513), no fork,
+no patched host — and is measured on real hardware on that host. The grid of record is **2,680.4 tok/s**
+at one stream and **2,841.3 at eight** against llama.cpp `b13171`'s flat 1,102.5 / 1,099.0 on the same
+device and the same bf16 weights (**2.43x** at one stream, **2.59x** at eight), with **0** rank-order
+flips. `v0.3.0` is a correctness and hardening release, and its grid reads that way: it holds at or above
+`v0.2.0` in every cell (+0.5 % to +1.3 % across 1–8 streams) instead of opening a new speed gap.
+Against the FP32 golden reference built on CPU with HF `transformers`, served scores land inside
 the reference's bands in both bands measured — mean absolute margin delta **0.0083** in the decision
 zone, **0** rank flips, Spearman **1.0**, served scores `53b2cc93…`. The packed key sweep opens at the
 row-block window, which is what turns the concurrency curve upward: **+49.2 %** at eight streams over the
@@ -20,8 +23,8 @@ with the method in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). Everything below is
 
 - **Stock host, BF16 native** — compiles into a stock Gufo `v0.42.0` release, loads the official
   `Qwen/Qwen3-Reranker-4B` safetensors directly, and answers standard `/v1/rerank` shapes.
-- **Ahead of llama.cpp in every cell** — 2,663.8 tok/s at one stream vs llama.cpp's 1,102.5 (2.42x),
-  and pulling further ahead at eight streams: 2,805.1 vs 1,099.0 (2.55x).
+- **Ahead of llama.cpp in every cell** — 2,680.4 tok/s at one stream vs llama.cpp's 1,102.5 (2.43x),
+  and pulling further ahead at eight streams: 2,841.3 vs 1,099.0 (2.59x).
 - **Two parity gates, not one** — against llama.cpp's certified capture, median absolute score delta
   3.97e-05, worst 0.0061, 0 rank-order flips, `top_k_agreement` 1.0; against the **FP32 golden**
   reference built in fp32 on CPU, mean absolute margin delta **0.0083** in the decision zone and
@@ -30,8 +33,10 @@ with the method in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). Everything below is
   requests queue instead of corrupting each other: 486 of 486 requests clean and correctly ranked at
   connection caps 2–16.
 - **Self-contained attention** — packed-document attention is compiled into the extension, so the
-  host is never asked for a symbol a stock release does not export; what it must match is the eight
-  launch signatures in `src/hip/portable/ops.hpp`.
+  host is never asked for a symbol a stock release does not export. Four of the eight launch
+  signatures come from public headers (`prefill_quant_gemm.hpp`, `ops/token.hpp`); the other four —
+  `RMSNorm`, `BatchedRMSNorm`, `BatchedResidualAdd`, `BatchedSwiGLUActivation` — are declared in
+  `src/hip/portable/ops.hpp`.
 
 ## Performance
 
@@ -40,20 +45,27 @@ corpus, the same client, one engine at a time on a quiet box, rank order gated b
 throughput number was recorded. Method, gates, and reproduction:
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
-| Streams | llama.cpp b13171 (bf16) | v0.1.0 | v0.2.0 | v0.2.0 vs llama |
-|---:|---:|---:|---:|---:|
-| 1 | 1,102.5 | 2,177.4 | **2,663.8** | **2.42x** |
-| 2 | 1,110.2 | 2,116.5 | **2,679.6** | **2.41x** |
-| 4 | 1,098.8 | 1,845.1 | **2,766.2** | **2.52x** |
-| 8 | 1,099.0 | 1,500.1 | **2,805.1** | **2.55x** |
+| Streams | llama.cpp b13171 (bf16) | v0.1.0 | v0.2.0 | v0.3.0 | v0.3.0 vs llama |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 1,102.5 | 2,177.4 | 2,663.8 | **2,680.4** | **2.43x** |
+| 2 | 1,110.2 | 2,116.5 | 2,679.6 | **2,692.7** | **2.43x** |
+| 4 | 1,098.8 | 1,845.1 | 2,766.2 | **2,802.6** | **2.55x** |
+| 8 | 1,099.0 | 1,500.1 | 2,805.1 | **2,841.3** | **2.59x** |
 
 llama.cpp holds one flat rate at every slot count — its slots queue rather than parallelize. This
 extension does the opposite: it gets faster as streams rise, because documents pack into one forward and
 the attention sweep now starts at each row's own window, so K/V traffic scales with the real work, not
-with the pack. The v0.1.0 column falls across concurrency; the v0.2.0 column rises — same stock core,
-same plan cache, same client, measured 2026-12-14 against the un-swept build of identical bytes
-(baseline `c537cbf456eea071…`): +4.9 % at one stream up to **+49.2 % at eight**. FP32 golden parity
-certified on this binary — both bands PASS, 0 flips, Spearman 1.0, served scores `53b2cc93…`.
+with the pack. The v0.1.0 column falls across concurrency; the v0.2.0 and v0.3.0 columns rise. The
+v0.2.0 gain over v0.1.0 was measured 2026-12-14 on the same stock core, plan cache and client against the
+un-swept build of identical bytes (baseline `c537cbf456eea071…`): +4.9 % at one stream up to
+**+49.2 % at eight**. FP32 golden parity
+certified on the `v0.3.0` binary too — both bands PASS, 0 flips, Spearman 1.0, served scores `53b2cc93…`
+identical to `v0.2.0`'s, as expected when no kernel math changed.
+
+All columns assume a **warmed hipBLASLt plan cache** (`plan_cache status=loaded`, plans replayed from the
+shipped database). The same `v0.3.0` binary measured cold — `plan_cache status=not_found`, plans resolved
+by heuristic — came in at 2,457.5 / 2,454.9 / 2,533.6 / 2,549.2, 8–10 % below the warmed grid; every
+published column here uses warmed plans.
 
 ### Where the speed comes from
 
@@ -91,6 +103,9 @@ certified on this binary — both bands PASS, 0 flips, Spearman 1.0, served scor
 - `gufo serve rerank`, `POST /v1/rerank` (and the host's rerank aliases).
 - A per-request instruction in the model's `<Instruct>` slot; `--instruction` supplies the default a
   request gets when it carries none.
+- Untrusted text is scored as text: the chat frame comes from this extension alone, so a
+  control-token spelling inside `<Instruct>`, `<Query>` or `<Document>` encodes as ordinary
+  subwords and cannot open or close a turn.
 - 1–16 concurrent in-flight requests per process, with the forward serialized (see
   [docs/SUPPORT.md](docs/SUPPORT.md)).
 - Three start-up knobs: `--max-length` (token cap per framed document, default 8192),
@@ -112,7 +127,7 @@ Assumptions and open verification items are recorded in [docs/ASSUMPTIONS.md](do
 - AMD `gfx1151` GPU, Linux, ROCm 10.1 with the HIP 7.16 runtime (`libamdhip64.so.7.16`) — the
   supported configuration, recorded in [docs/SUPPORT.md](docs/SUPPORT.md).
 - A Gufo host built from a **stock `v0.42.0` checkout with this extension included**. Older releases
-  fail at link: the eight launches this extension calls on core code are declared in
+  fail at link: the four off-surface launch declarations this extension carries are in
   `src/hip/portable/ops.hpp`, and a mangled `Launch*` name covers every parameter.
 - The weights, fetched separately (see [Model weights](#model-weights)).
 
@@ -127,7 +142,7 @@ cmake --build build --target gufo
 ```
 
 `gufo extension list` and `gufo diagnose --section extensions` confirm it is compiled in. The extension is
-released at `v0.1.0`. A source build against a stock checkout is the install route: there is no prebuilt
+version `0.3.0`. A source build against a stock checkout is the install route: there is no prebuilt
 artifact to download and no registry entry.
 
 For the tuned throughput, point the server at the plan database that ships here:
@@ -172,15 +187,17 @@ gufo model install qwen3-reranker-4b
 
 ## Acknowledgements
 
-The [Qwen3-Reranker-0.6B gufo engine](https://github.com/headbouyJB/qwen3-reranker-gufo) by
-headbouyJB, since retired into gufo core via
-[gufo-org/gufo#1548](https://github.com/gufo-org/gufo/pull/1548), established the structure this
-extension follows: probe the checkpoint, build the model's own chat frame, score the `yes`/`no` rows
-of the language-model head. This port applies that method to the 4B checkpoint and copies no source
-from it.
+Gufo core ships a Qwen3-Reranker model directory, and its layout is the structure this extension
+follows: [`src/models/qwen3_reranker/`](https://github.com/gufo-org/gufo/tree/v0.42.0/src/models/qwen3_reranker)
+probes the checkpoint (`probe.cpp`), builds the model's own chat frame (`prompt.cpp`), and scores the
+`yes`/`no` rows of the language-model head (`runner.cpp`, `engine.cpp`). Core serves
+`qwen3-reranker-0.6b` from there; this extension applies the same shape to the 4B checkpoint and copies
+no source from it. Copyright and permission notices, including the MIT prior-art notice, are in
+[THIRD_PARTY.md](THIRD_PARTY.md#prior-art--no-source-copied).
 
 ## License and support
 
-Extension source: MIT ([LICENSE](LICENSE), [THIRD_PARTY.md](THIRD_PARTY.md)).
+Extension source: MIT ([LICENSE](LICENSE)). Ports from Gufo carry its copyright and MIT permission
+notice in [THIRD_PARTY.md#gufo](THIRD_PARTY.md#gufo).
 Bench method and numbers: [docs/BENCHMARKS.md](docs/BENCHMARKS.md). Supported configuration, known
 limits, and how to file a report: [docs/SUPPORT.md](docs/SUPPORT.md).

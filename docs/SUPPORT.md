@@ -18,9 +18,13 @@ Anything outside that table is unsupported in the honest sense: nobody has run i
 claim to defend. A stock Gufo release is the host this extension targets: the attention entry points
 whose signatures carry the packed-document row-key windows are defined inside the extension
 (`src/hip/kernels`, namespace `gufo::qwen3_reranker::hip`), so the host is never asked for a symbol
-it does not export. What the host must still match exactly is the set of eight launches vendored as
-declarations in `src/hip/portable/ops.hpp` — a mangled `Launch*` name covers every parameter, so a
-host older than `v0.42.0` fails at link. See [ASSUMPTIONS.md](ASSUMPTIONS.md) A1 and A2.
+it does not export. What the host must still match exactly is the set of four launches vendored as
+declarations in `src/hip/portable/ops.hpp` — `LaunchRMSNorm`, `LaunchBatchedRMSNorm`,
+`LaunchBatchedResidualAdd` and `LaunchBatchedSwiGLUActivation` — a mangled `Launch*` name covers
+every parameter, so a host older than `v0.42.0` fails at link; the `api_version` ceiling in
+`extension.json` is the mitigation — the host's manifest grammar admits an exclusive upper bound
+only in the floor's own MAJOR.MINOR series, so `">= 0.3.92, < 0.3.93"` pins the extension to the
+one Extension API revision these four signatures are verified against. See [ASSUMPTIONS.md](ASSUMPTIONS.md) A1 and A2.
 
 Build labels below (`21d50fad…`, `20683f7`, `88f32d90`) name development builds and host commits
 that are not in this repository's history. They record which artifact a measurement was taken on;
@@ -28,6 +32,15 @@ the reproducible requirement is the host revision and the extension directory, n
 
 ## Known limits, stated plainly
 
+- **A document that spells a control token scores on its own text, and its token count moves with
+  it.** A delimiter spelled inside `<Query>` or `<Document>` encodes as ordinary subwords, not as the
+  control id its characters resemble, so both its score and `usage.total_tokens` differ from an engine
+  that maps the spelling to the id. The substitution is not free in length either: the spelling costs
+  several subword ids where one control id would have stood, so a document sitting near the 8,192-token
+  ceiling can be trimmed, or refused when truncation is off, where the same bytes would otherwise have
+  scored. The corpus in `bench/` contains no such spelling, which is why
+  `53b2cc93…` and 1,612 tokens per request hold; reproduce against a corpus of your own with that
+  difference in mind.
 - **Attention has two routes, and the measured build takes the matrix-core one.** The extension owns
   both a WMMA (matrix-core) path and a scalar fallback, and
   `src/hip/kernels/attention_policy.hpp` lists the geometries an accelerated kernel is instantiated
@@ -125,21 +138,27 @@ Security issues go to the maintainer privately rather than into a public issue.
 
 Maintained by the operator of the `gfx1151` fleet that runs this extension, as the sole user of record.
 
-Version `0.1.0` **is released**: tag `v0.1.0` names this tree and a GitHub Release carries the notes.
-What is still not published is a registry entry and any prebuilt artifact — a source build against a stock
-Gufo checkout is the install route, and version `0.1.0` in `extension.json` is the version that tag names.
+Version `0.3.0` is what `extension.json` declares for this tree; it carries no tag and no GitHub
+Release of its own yet, and the published tags stop at `v0.2.0`. What is still not published is a
+registry entry and any prebuilt artifact — a source build against a stock Gufo checkout is the
+install route.
 
-The manifest declares the host floor as `api_version: ">= 0.3.92"` — the Extension API reported by the only
-host this extension has ever been built and measured on: stock Gufo `v0.42.0`, core `4c07096a`. No host
-older than that has been run, so none is claimed.
+The manifest declares the host range as `api_version: ">= 0.3.92, < 0.3.93"`. The floor is the
+Extension API reported by the only host this extension has ever been built and measured on: stock
+Gufo `v0.42.0`, core `4c07096a`. No host older than that has been run, so none is claimed. The
+ceiling is the mitigation for the four off-surface launch declarations in
+`src/hip/portable/ops.hpp`: the host's manifest grammar (cmake/GufoExtension.cmake) admits an
+exclusive upper bound only in the floor's own MAJOR.MINOR series — a bound like `< 0.4.0` is
+refused at configure — so the range admits exactly revision `0.3.92` and refuses any other host
+API instead of claiming an untested one.
 
 Supported host revisions, stated as a list rather than a promise:
 
 | Host revision | Status |
 |---|---|
 | stock `v0.42.0` | **the supported host** — the extension defines its own packed-document attention, so nothing here asks the host for a non-stock symbol; the served rank-order and throughput rows in [Benchmarks](BENCHMARKS.md) were taken on a pure stock `v0.42.0` core |
-| a stock release newer than `v0.42.0`, at or above the `api_version` floor `extension.json` declares | supported in principle, needs a rebuild and a re-run of the rank-order gate; the eight vendored declarations must still match the host signatures |
-| a stock release older than `v0.42.0` | **unsupported** — the eight launches in `src/hip/portable/ops.hpp` no longer match the host's, so the link fails |
+| a stock release newer than `v0.42.0` whose Extension API is still `0.3.92`, the only revision the `api_version` range `extension.json` declares | supported in principle, needs a rebuild and a re-run of the rank-order gate; the four vendored declarations must still match the host signatures |
+| a stock release older than `v0.42.0` | **unsupported** — the four launches in `src/hip/portable/ops.hpp` no longer match the host's, so the link fails |
 
 Whether the supported-host contract is exactly `v0.42.0` or any release at or above the declared
 `api_version` floor is an open operator decision, recorded in [ASSUMPTIONS.md](ASSUMPTIONS.md) A17.

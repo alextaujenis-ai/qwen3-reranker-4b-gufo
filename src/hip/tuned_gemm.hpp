@@ -10,7 +10,7 @@
 namespace gufo::qwen3_reranker {
 
 /// Shapes the tuned route admits — the extension's own admission, mirroring
-/// the host arena regime at 6579a1e6, where the packed forward routes a
+/// the host arena regime at gufo `v0.42.0` (`4c07096a`), where the packed forward routes a
 /// projection to hipBLASLt exactly when `batch_size > 1 && m >= 1024 &&
 /// k >= 1024` (src/models/qwen/hip/prefill_chunk.cpp:173,176). A
 /// single-document pack (batch 1) and any projection below 1024 on either
@@ -52,10 +52,10 @@ struct TunedGemmCounters {
 /// class, whose cache is keyed (batch, m, k) with no (m, k) replay, and whose
 /// headers are outside the external-extension include allowlist — so this
 /// route calls the hipBLASLt C API directly. The descriptor, layout, and
-/// heuristic-rank selection replicate the host branch at 6579a1e6
-/// (hipblaslt_gemm.hip CreateHipblasLtDescriptorPlan / SelectHeuristicAlgorithm)
-/// verbatim, which keeps the served scores on the certified accumulation
-/// order; the attribution is recorded in THIRD_PARTY.md.
+/// heuristic-rank selection replicate gufo `v0.42.0` (`4c07096a`,
+/// src/families/qwen/kernels/hipblaslt_gemm.hip: `CreateHipblasLtDescriptorPlan`
+/// :151, `SelectHeuristicAlgorithm` :284), which keeps the served scores on the
+/// certified accumulation order; attribution in THIRD_PARTY.md (`gufo` section).
 ///
 /// Every refusal is survivable: `Run` returns false and the caller runs the
 /// stock `LaunchHipblasGEMMBF16` (hipBLAS, beta = 0), so a declined shape, a
