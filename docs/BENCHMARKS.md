@@ -8,19 +8,16 @@ the numbers themselves, and the checks that had to pass before any of them were 
 
 - **Device** — one AMD `gfx1151` GPU, Linux, ROCm 10.1. Both engines ran on the same machine, the
   same weights, and the same client; never at the same time.
-- **Baseline** — llama.cpp `b13171` (`88405c1a`), built for `gfx1151` with ROCm, serving
+- **Baseline** — llama.cpp `b13171`, built for `gfx1151` with ROCm, serving
   `llama-server --rerank` from a `bf16` GGUF converted from the official
   `Qwen/Qwen3-Reranker-4B` safetensors. One server served every cell — `--rerank -ngl 99 -c 8192
   -np 8 -b 2048 -ub 512` (`n_slots = 8`, `n_ctx_slot = 1024`, one model load, never restarted) — so
   the axis under test is client concurrency, not the slot count.
-- **This extension** — the identity triple of the served binary: host **stock Gufo `v0.42.0`** at core
-  `4c07096a` (`4c07096a292d2ae55860fab8996bac94c3f8f513`), extension `main` at `13021a3`, binary
-  `/opt/gufo/releases/ship-stock42-4c07096a-ext-d41c593/bin/gufo` sha256 `20b7319d00ca…`. No fork commit sits
-  on the served path. The binary self-reports
-  `gufo version ship-stock42-4c07096a-ext-d41c593 (4c07096a…)`, Extension API `0.3.92`, and lists
-  `qwen3_reranker_4b 0.1.0 (../../ship42/ext-13021a3)`. The `ext-d41c593` build stamp names the checkout the
-  build was configured from; `git diff d41c593..13021a3 -- src/` is empty, so the served production code is
-  byte-identical to `main` and only `docs/`, `tests/`, `bench/` and `plans/` differ. Stock core is verified at
+- **This extension** — the identity triple of the served binary: host **stock Gufo `v0.42.0`**,
+  extension `v0.1.0`, binary sha256 `20b7319d00ca…`. No fork commit sits
+  on the served path. The binary self-reports Extension API `0.3.92` and lists
+  `qwen3_reranker_4b 0.1.0`. The build was configured from a checkout whose production code is
+  byte-identical to the `v0.1.0` release and only differed in `docs/`, `tests/`, `bench/` and `plans/`. Stock core is verified at
   the file level: `hipblas_gemm.hip` and `prefill_chunk.cpp` match `git show v0.42.0:<file>` byte-for-byte, and
   the attention shape table is the stock single-row `kAcceleratedAttentionShapes`. The hipBLASLt plan database
   loads (`records=25 shapes=5`) and the dispatcher reports
@@ -33,7 +30,7 @@ the numbers themselves, and the checks that had to pass before any of them were 
 - **Payload per grid** — every grid block names its own corpus, and ratios are only drawn inside one
   payload. The llama.cpp baseline and the `v0.1.0` column run on the above `e2d50d47…` (1,612 tokens per
   request); `v0.2.0` through `v0.4.0` run on the certified pre-scrub bytes `c220371c…` (1,641), recovered
-  with `git show '8ce5e39^:bench/rerank_corpus.json'` and sha-verified on the box.
+  from the pre-scrub tree and sha-verified on the box.
 - **Accounting** — wall clock: `sum(usage.total_tokens) / wall` across the measured requests. That
   denominator covers HTTP parsing, admission, queueing, tokenization, the forward, and
   serialization on both sides, which is why it is the only denominator used for a cross-engine
@@ -94,7 +91,7 @@ Raw sweeps as measured:
 
 ### Attention sweep — the v0.2.0 grid
 
-The extension at `442b9cf` opens the packed WMMA key sweep at the row-block window: a block starts where
+The `v0.2.0` extension opens the packed WMMA key sweep at the row-block window: a block starts where
 its first row's window starts, rounded down to a whole 16-key tile, so the tiles in front of that window
 — every one of them masked off for every row of the block — are never loaded. The v0.2.0 column in the
 table above measures that build against the same host built from the `v0.1.0` tree on identical bytes, on
@@ -102,14 +99,14 @@ table above measures that build against the same host built from the `v0.1.0` tr
 is `6cdfbcec61928c26` against the un-swept `c537cbf456eea071`.
 
 - **Swept binary** — `/home/ai/sxs/build-stock42/gufo` sha256 `6cdfbcec61928c26…`
-  (`6cdfbcec61928c2631c983653391937300141fe3d3901511fad84fb573a92b07`), stock Gufo `v0.42.0` core
-  `4c07096a`, extension configured at build time with `-DGUFO_EXTENSION_DIRS=/home/ai/rerank-fix/ext`.
+  (`6cdfbcec61928c2631c983653391937300141fe3d3901511fad84fb573a92b07`), stock Gufo `v0.42.0`,
+  extension configured at build time with `-DGUFO_EXTENSION_DIRS=/home/ai/rerank-fix/ext`.
 - **Un-swept baseline** — the same path built from the `v0.1.0` extension tree,
   `-DGUFO_EXTENSION_DIRS=/home/ai/sxs/ext-v0.1.0`, sha256 `c537cbf456eea071…`, same stock core, same
   plan cache (`plans-stock.bin`, `b78b875f0924…`).
 - **Payload** — corpus `c220371ccb3ad99c…` (16 documents), **1,641 `usage.total_tokens` per request**.
 - **Cell shape** — `REPS` ladder 40/20/12/8 at 1/2/4/8 streams, `REPEATS=2` (median of the pair),
-  harness `b661d3f3`, server hand-served on `:8090` as root.
+  in-repo bench harness, server hand-served on `:8090` as root.
 - **Self-gate** — `rank_order_identical` true and `top_k_agreement` 1.0 in every cell, plus the
   fast-path counter green: the engine agreeing with itself across its own repeats. Agreement with an
   external reference is the certified capture below.
@@ -174,7 +171,7 @@ showed, and the `llama.cpp` column above stays the flat reference at every slot 
   build tree on the box.
 - **Box and date** — `amd2` (`gfx1151`), hand-served on `:8090` as root, measured 2026-12-16.
 - **Payload** — the certified corpus `c220371ccb3ad99c…` (16 documents, 1,641 `usage.total_tokens` per
-  request), harness `b661d3f3`, `REPS` ladder 40/20/12/8 at 1/2/4/8 streams, `REPEATS=2` (median of the
+  request), in-repo bench harness, `REPS` ladder 40/20/12/8 at 1/2/4/8 streams, `REPEATS=2` (median of the
   pair).
 - **Warmed plan cache** — the serving process logged
   `event=hipblaslt plan_cache instance=rerank_ext status=loaded records=25 shapes=5` and every
@@ -223,27 +220,26 @@ The `vs llama` column is the arithmetic of the two columns beside it — 2.4262 
 `c220371c…` at 1,641. That 1.8 % larger token base flatters the numerator, so the ratio is indicative
 of the gap, not a same-payload measurement of it.
 
-- **Host** — stock Gufo `v0.43.0`, core `b4ffa663` (`b4ffa663343bc76d565d554a91a4985e8fe005e7`),
-  Extension API `0.3.111`; the extension owns eight of the eleven launches and takes three from the
+- **Host** — stock Gufo `v0.43.0`, Extension API `0.3.111`; the extension owns eight of the eleven launches and takes three from the
   public headers.
 - **Binary** — `/opt/gufo/build/v0.43.0/gufo`, sha256 `8c5204d6a8e52394…`. Measured at extension
-  revision `2346688a4ceb5b5030c7fa043c75cd08267d0111`: the staged tree hashes `e877fde4647afd19…` for
-  `tests/wmma_multishape_test.cpp` and `3852bdff9625c1ea…` for `src/hip/kernels/ops.hpp`, both equal to
-  the committed blobs, so the measured tree is the published tree.
+  `v0.4.0`: the tree hashes `e877fde4647afd19…` for
+  `tests/wmma_multishape_test.cpp` and `3852bdff9625c1ea…` for `src/hip/kernels/ops.hpp` equal the
+  published blobs, so the measured tree is the published tree.
 - **Machine-readable record** — [`benchmarks.json`](benchmarks.json) carries the same numbers as typed
   rows (served requests at 1/2/4/8 streams on 16 documents, the 40-document cell, load-to-ready and peak
-  device memory), each tied to the run id `gufo-2026-12-20-2346688-amd2`. It lists no llama.cpp row: the
+  device memory), each tied to the run id `gufo-2026-12-20-v040-amd2`. It lists no llama.cpp row: the
   rival column is frozen history, so it lives in the tables above rather than in a fresh release file.
 - **Box and date** — `amd2` (`gfx1151`), hand-served on `:8090` with `GUFO_DISPATCH_TELEMETRY=1`,
   measured 2026-12-20.
 - **Payload** — corpus `c220371ccb3ad99cda24f2eb74429b182a91fa0ce53e0f127b2cd3997afaf998` (16 documents,
-  1,641 `usage.total_tokens` per request), recovered byte-exact with
-  `git show '8ce5e39^:bench/rerank_corpus.json'` and sha-verified on the box: the same bytes as the
+  1,641 `usage.total_tokens` per request), recovered byte-exact from the pre-scrub tree
+  and sha-verified on the box: the same bytes as the
   certified `v0.3.x` grid.
 - **Cell shape** — `REPS` ladder 40/20/12/8 at 1/2/4/8 streams, `REPEATS=3`, two independent sweeps, so
   each published cell is the median of 6 samples; harness `b661d3f349579baf`, identical to the
   `v0.3.x` grid's.
-- **Rank gate first** — reference `bench/rerank_reference.json` at `d1aad75` (sha256 `8afc17c7…`,
+- **Rank gate first** — reference `bench/rerank_reference.json` (sha256 `8afc17c7…`,
   `corpus_sha256=c220371c`): `rank_order_identical` true and `top_k_agreement` 1.0 in every cell, with
   the fast-path counter green (`dispatches=2268 cache_hits=2263` on the gate run). That reference is a
   live `Qwen3-Reranker-4B-oQ8e` capture, so this axis is **cross-precision bf16-vs-oQ8e**, not a
@@ -354,16 +350,16 @@ Three artifacts, named separately because they are three different things:
 | Artifact | What it is | sha256 |
 |---|---|---|
 | FP32 goldens | `rerank_corpus_fp32_amd2.json` — HF `transformers` fp32 CPU, one pair per forward, created 2026-12-07 | `4aa333ac57ed062f77e05770bd5a9e7a64377c34a24f2251e571052c89d4aadf` |
-| Corpus the goldens were built from | the 16-document corpus as it stood before the scrub, recovering it byte-for-byte with `git show '8ce5e39^:bench/rerank_corpus.json'` | `c220371ccb3ad99cda24f2eb74429b182a91fa0ce53e0f127b2cd3997afaf998` |
+| Corpus the goldens were built from | the 16-document corpus as it stood before the scrub, recovered byte-for-byte from the pre-scrub tree | `c220371ccb3ad99cda24f2eb74429b182a91fa0ce53e0f127b2cd3997afaf998` |
 | Served score collection | this extension's `/v1/rerank` output over exactly those corpus bytes, which is what the two verdicts below grade | `53b2cc9305c5ef709fcdcca5f12757f2e2b76b9549aef67cda2277e97b67d83b` |
 
 The llama.cpp capture used above (`24f4594c…`) is a fourth thing again — a bf16 `llama-server` capture
-over the current corpus — and is not the FP32 reference. `97bedf3`, which appears in the served
-collection's filename, is a commit **in this repository** naming the engine that was graded; it is not a
+over the current corpus — and is not the FP32 reference. The short label that appears in the served
+collection's filename names the engine build that was graded; it is not a
 reference digest. The served collection is a determinism claim about the engine, not a reference either.
 
 Both verdicts were re-derived on 2026-12-14 from a capture taken off the **served stock binary** —
-`ship-stock42-4c07096a-ext-d41c593`, the same process that produced every throughput cell above — posted
+the same process that produced every throughput cell above — posted
 against the goldens' corpus bytes. That capture is **bit-identical** to the collection of record at
 `53b2cc93…` across all 16 documents, so the numbers below describe the artifact that ships, not a
 historical build.

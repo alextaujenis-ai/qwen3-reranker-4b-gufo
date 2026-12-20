@@ -5,8 +5,8 @@ AMD `gfx1151`. It registers a `rerank` provider, so `gufo serve rerank` answers 
 one query, N documents, one relevance score each — using the official checkpoint's own chat frame,
 scored off the `yes`/`no` rows of the language-model head.
 
-**Where it stands.** Builds and runs on a **stock Gufo `v0.43.0`** checkout — core
-[`b4ffa663`](https://github.com/gufo-org/gufo/commit/b4ffa663343bc76d565d554a91a4985e8fe005e7), no fork,
+**Where it stands.** Builds and runs on a **stock Gufo
+[`v0.43.0`](https://github.com/gufo-org/gufo/releases/tag/v0.43.0)** checkout, no fork,
 no patched host: eight of the eleven launches the reranker performs are compiled into the extension,
 and the manifest bounds the host by `api_version` floor only. The `v0.4.0` column of the grid below is
 measured on that host; each release re-runs the grid on the stock host of its own release. The grid of
@@ -67,7 +67,7 @@ through `v0.4.0` run on the certified pre-scrub bytes `c220371c…`. Method, gat
 | 4 | 1,098.8 | 1,845.1 | 2,766.2 | 2,802.6 | **2,805.2** | **2.55x** |
 | 8 | 1,099.0 | 1,500.1 | 2,805.1 | 2,841.3 | **2,842.4** | **2.59x** |
 
-The `v0.4.0` column is the shipping build: stock `v0.43.0` core `b4ffa663`, corpus `c220371c…`, each
+The `v0.4.0` column is the shipping build: stock `v0.43.0`, corpus `c220371c…`, each
 cell the median of 6 samples across two sweeps, warmed plans, rank gate PASS in every cell. The
 `vs llama` column divides the two columns beside it and is labelled **cross-corpus**: llama.cpp is
 frozen on corpus `e2d50d47…` (1,612 tokens per request) while this grid runs `c220371c…` (1,641), and

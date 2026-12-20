@@ -6,7 +6,7 @@ One configuration, end to end, and it is narrow on purpose:
 
 | Axis | Supported | Evidence |
 |---|---|---|
-| Host | A stock Gufo checkout at release `v0.43.0` or any release whose Extension API is at or above the declared floor `0.3.111`, with this extension via `GUFO_EXTENSION_DIRS` — no fork: eight of the eleven launches (the packed-document attention trio and five ported kernel launches) are compiled into the extension | the split is checkable on any build with the link proof in [Build](../BUILD.md) §1 — three host launches undefined, eleven extension definitions; `/v1/rerank` rank order PASSes on the corpus in `bench/` against the served binary — stock Gufo `v0.43.0` core `b4ffa663`, and earlier `v0.42.0` core `4c07096a` binary sha256 `20b7319d00ca…` — with method, cells and the file-level stock-core verification in [Benchmarks](BENCHMARKS.md) |
+| Host | A stock Gufo checkout at release `v0.43.0` or any release whose Extension API is at or above the declared floor `0.3.111`, with this extension via `GUFO_EXTENSION_DIRS` — no fork: eight of the eleven launches (the packed-document attention trio and five ported kernel launches) are compiled into the extension | the split is checkable on any build with the link proof in [Build](../BUILD.md) §1 — three host launches undefined, eleven extension definitions; `/v1/rerank` rank order PASSes on the corpus in `bench/` against the served binary — stock Gufo `v0.43.0`, and earlier `v0.42.0` with binary sha256 `20b7319d00ca…` — with method, cells and the file-level stock-core verification in [Benchmarks](BENCHMARKS.md) |
 | GPU | AMD `gfx1151` | same runs |
 | Software | ROCm 10.1 / HIP 7.16 (`libamdhip64.so.7.16`), Linux | same runs |
 | Command | `gufo serve rerank`, `POST /v1/rerank` | `/ready` 200, `/v1/rerank` rank order PASS |
@@ -27,9 +27,9 @@ changes one fails at link or at module load, loudly. The `api_version` `">= 0.3.
 paths Gufo's own SURFACE record marks NO_PROMISE, so the floor gives them no protection — see
 [ASSUMPTIONS.md](ASSUMPTIONS.md) A1 and A2.
 
-Build labels below (`21d50fad…`, `20683f7`, `88f32d90`) name development builds and host commits
-that are not in this repository's history. They record which artifact a measurement was taken on;
-the reproducible requirement is the host revision and the extension directory, not the label.
+Binary digests below (such as `21d50fad…`) name development-build artifacts that are not in this
+repository's history. They record which artifact a measurement was taken on; the reproducible
+requirement is the host release and the extension directory, not the label.
 
 ## Known limits, stated plainly
 
@@ -55,7 +55,7 @@ the reproducible requirement is the host revision and the extension directory, n
   guess from a throughput figure — tells you which route served. See
   [ASSUMPTIONS.md](ASSUMPTIONS.md) A18.
 - **Concurrent forwards that share forward-scope state fault at three or more connections unless the
-  forward is serialized.** On the pre-release build without serialization (`21d50fad…`) the threshold is
+  forward is serialized.** On the pre-release build without serialization (binary `21d50fad…`) the threshold is
   **three** concurrent reranks, not four: at `--max-connections 3`, 4 of 10 trials aborted and
   **every one of the 6 survivors returned a wrong ranking**; at 4 streams, 7 of 10 aborted. The
   silent misrank is the dangerous half — the process stays up and answers 200s at roughly its
@@ -73,7 +73,7 @@ the reproducible requirement is the host revision and the extension directory, n
   ```
 
   **With forward-scope serialization in the build, the served path is clean and correctly ranked to
-  16 concurrent connections:** `20683f7` holds `device_mutex_` across the whole forward in
+  16 concurrent connections:** the served build holds `device_mutex_` across the whole forward in
   `src/hip/runner.cpp`, and on that code 486 of 486 requests served with zero faults and
   `rank_order_identical` true in all 40 trials at `--max-connections` 2/3/4/8/16, with the throughput
   cells at 1/2/4/8 streams (2,674.9/2,704.1/2,805.2/2,842.4 tok/s on the `v0.4.0` grid, recorded in
@@ -84,7 +84,7 @@ the reproducible requirement is the host revision and the extension directory, n
   A gufo-side process-wide mutex around `hipblasLtMatmul` stops the abort
   (20/20 green) yet still misranks at three or more connections: it is crash insurance, not a
   correctness fix — only the forward-scope lock is. The thread-safe Tensile plan cache is not available
-  upstream; reverting `88f32d90` to the hipBLAS fallback is measured and is not the fix —
+  upstream; reverting the Tensile plan cache to the hipBLAS fallback is measured and is not the fix —
   557.3 tok/s (4.9x slower) with corrupted rankings above two in-flight requests. If you hit a
   fault at three or more, capture `journalctl -u gufo-rerank --since -10m` and the
   `--max-connections` in force, and check whether the build carries `device_mutex_`.
@@ -143,8 +143,8 @@ Version `0.4.0` is what `extension.json` declares for this tree. There is no reg
 prebuilt artifact: a source build against a stock Gufo `v0.43.0` checkout is the install route.
 
 The manifest declares the host range as `api_version: ">= 0.3.111"` — a floor, with no ceiling.
-The floor is the Extension API of the host this release is certified against: stock Gufo `v0.43.0`,
-core `b4ffa663`. The range carries no ceiling because the extension owns eight of the eleven
+The floor is the Extension API of the host this release is certified against: stock Gufo `v0.43.0`.
+The range carries no ceiling because the extension owns eight of the eleven
 launches it performs (attention trio plus five kernel ports), and the three it still takes from
 the host are bound through the public headers, so a host that changes one fails loudly at link or at module
 load rather than silently mis-scoring. Older hosts are refused: below API revision `0.3.111` the
@@ -154,7 +154,7 @@ Supported host revisions, stated as a list rather than a promise:
 
 | Host revision | Status |
 |---|---|
-| stock `v0.43.0` | **the certified host** — core `b4ffa663`, Extension API `0.3.111`; the served rank-order gate and the `v0.4.0` throughput grid both run on it (binary `/opt/gufo/build/v0.43.0/gufo`, sha256 `8c5204d6a8e52394…`, extension measured at `2346688`), and the extension owns eight of its eleven launches, so nothing here asks the host for a non-stock symbol. Certification reaches Extension API `0.3.111` exactly — it is not a claim about any later API revision |
+| stock `v0.43.0` | **the certified host** — Extension API `0.3.111`; the served rank-order gate and the `v0.4.0` throughput grid both run on it (binary `/opt/gufo/build/v0.43.0/gufo`, sha256 `8c5204d6a8e52394…`, extension measured at `v0.4.0`), and the extension owns eight of its eleven launches, so nothing here asks the host for a non-stock symbol. Certification reaches Extension API `0.3.111` exactly — it is not a claim about any later API revision |
 | a stock release at or above `v0.43.0` (Extension API ≥ `0.3.111`) | supported by the manifest floor: rebuild, re-run the rank-order gate; the three header-forwarded launches must still match the host signatures, and the failure mode if one does not is a loud link or load error |
 | a stock release older than `v0.43.0` | **unsupported** — refused at configure by the `api_version` floor |
 

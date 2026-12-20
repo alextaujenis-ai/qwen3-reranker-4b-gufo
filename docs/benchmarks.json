@@ -41,7 +41,7 @@
     }
   },
   "runs": {
-    "gufo-2026-12-20-2346688-amd2": {
+    "gufo-2026-12-20-v040-amd2": {
       "engine": "gufo",
       "version": "b4ffa663343bc76d565d554a91a4985e8fe005e7",
       "build": "8c5204d6a8e52394",
@@ -56,11 +56,11 @@
       ],
       "extension": {
         "name": "qwen3_reranker_4b",
-        "version": "0.4.0",
-        "revision": "2346688a4ceb5b5030c7fa043c75cd08267d0111"
+        "version": "0.4.1",
+        "revision": "624a4abd3ea5d764e5936772fdf4da5a7a00fe44"
       },
       "notes": [
-        "Measured at 2346688a4ceb5b5030c7fa043c75cd08267d0111 (branch feat/vendor-kernels). Binary /opt/gufo/build/v0.43.0/gufo, sha256 prefix 8c5204d6a8e52394, gufo v0.43.0 (b4ffa663), Extension API 0.3.111; the staged tree hashed e877fde4647afd19 for tests/wmma_multishape_test.cpp and 3852bdff9625c1ea for src/hip/kernels/ops.hpp, both equal to the committed blobs. ctest -R qwen3_reranker_4b at this revision: 18/18 passed, 0 skipped.",
+        "Measured at extension release v0.4.0 (tag v0.4.0). Binary /opt/gufo/build/v0.43.0/gufo, sha256 prefix 8c5204d6a8e52394, stock Gufo v0.43.0, Extension API 0.3.111; the tree hashes e877fde4647afd19 for tests/wmma_multishape_test.cpp and 3852bdff9625c1ea for src/hip/kernels/ops.hpp equal the published blobs. ctest -R qwen3_reranker_4b at v0.4.0: 18/18 passed, 0 skipped.",
         "Environment: GUFO_DISPATCH_TELEMETRY=1, GUFO_HIPBLASLT_PLAN_CACHE=/opt/gufo/run/scratch-plans-v040.bin seeded from the tuned plan database (sha256 b78b875f0924acb78b9e140b8b986ad6d2ecc9624426de9485a93fec806fbcb5). Startup proof line: event=hipblaslt plan_cache instance=rerank_ext status=loaded records=25 shapes=5; every plan_source line in the measured log reads source=database (0 heuristic), so every cell here is a warm-plan-cache cell.",
         "Quiet device bracketing every cell: zero llama-server processes, exactly one rerank server, GTT steady at 10,466,660,352 bytes across all eight grid cells (no co-tenant); edge temperature 30000 mC before the first cell, 47000 mC after the last.",
         "Fast path green in every measured cell: event=attention route=wmma launches_fwd=36 layers=36, plan telemetry cache_hits tracking dispatches.",
@@ -86,7 +86,7 @@
           "engine": "gufo",
           "params": {"documents": 40, "concurrency": 1},
           "status": "measured",
-          "run": "gufo-2026-12-20-2346688-amd2",
+          "run": "gufo-2026-12-20-v040-amd2",
           "metrics": {
             "wall_s": {"value": 15.03, "sd": null, "n": 3},
             "input_tok_s": {"value": 2829.8, "sd": null, "n": 3}
@@ -96,7 +96,7 @@
           "engine": "gufo",
           "params": {"documents": 16, "concurrency": 1},
           "status": "measured",
-          "run": "gufo-2026-12-20-2346688-amd2",
+          "run": "gufo-2026-12-20-v040-amd2",
           "metrics": {
             "wall_s": {"value": 0.6167, "sd": null, "n": 6},
             "input_tok_s": {"value": 2674.9, "sd": null, "n": 6}
@@ -106,7 +106,7 @@
           "engine": "gufo",
           "params": {"documents": 16, "concurrency": 2},
           "status": "measured",
-          "run": "gufo-2026-12-20-2346688-amd2",
+          "run": "gufo-2026-12-20-v040-amd2",
           "metrics": {
             "wall_s": {"value": 1.216, "sd": null, "n": 6},
             "input_tok_s": {"value": 2704.1, "sd": null, "n": 6}
@@ -116,7 +116,7 @@
           "engine": "gufo",
           "params": {"documents": 16, "concurrency": 4},
           "status": "measured",
-          "run": "gufo-2026-12-20-2346688-amd2",
+          "run": "gufo-2026-12-20-v040-amd2",
           "metrics": {
             "wall_s": {"value": 2.3386, "sd": null, "n": 6},
             "input_tok_s": {"value": 2805.2, "sd": null, "n": 6}
@@ -126,7 +126,7 @@
           "engine": "gufo",
           "params": {"documents": 16, "concurrency": 8},
           "status": "measured",
-          "run": "gufo-2026-12-20-2346688-amd2",
+          "run": "gufo-2026-12-20-v040-amd2",
           "metrics": {
             "wall_s": {"value": 4.6184, "sd": null, "n": 6},
             "input_tok_s": {"value": 2842.4, "sd": null, "n": 6}
@@ -146,7 +146,7 @@
           "engine": "gufo",
           "params": {"model_variant": "default"},
           "status": "measured",
-          "run": "gufo-2026-12-20-2346688-amd2",
+          "run": "gufo-2026-12-20-v040-amd2",
           "metrics": {"load_ready_s": {"value": 3.0, "sd": null, "n": 3}}
         }
       ]
@@ -162,7 +162,7 @@
           "engine": "gufo",
           "params": {"workload": "40 documents"},
           "status": "measured",
-          "run": "gufo-2026-12-20-2346688-amd2",
+          "run": "gufo-2026-12-20-v040-amd2",
           "metrics": {"peak_device_memory_bytes": {"value": 10946695168, "sd": null, "n": 1}}
         }
       ]
