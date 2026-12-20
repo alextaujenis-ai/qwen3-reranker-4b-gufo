@@ -6,25 +6,26 @@ One configuration, end to end, and it is narrow on purpose:
 
 | Axis | Supported | Evidence |
 |---|---|---|
-| Host | A stock Gufo checkout at release `v0.42.0`, with this extension via `GUFO_EXTENSION_DIRS` — no fork, because the packed-document attention the reranker forwards through is compiled into the extension | the split is checkable on any build with the link proof in [Build](BUILD.md) §1; `/v1/rerank` rank order PASSes on the corpus in `bench/` against the served binary — stock Gufo `v0.42.0` core `4c07096a`, binary sha256 `20b7319d00ca…` — with method, cells and the file-level stock-core verification in [Benchmarks](BENCHMARKS.md) |
+| Host | A stock Gufo checkout at release `v0.43.0` or any release whose Extension API is at or above the declared floor `0.3.111`, with this extension via `GUFO_EXTENSION_DIRS` — no fork: eight of the eleven launches (the packed-document attention trio and five ported kernel launches) are compiled into the extension | the split is checkable on any build with the link proof in [Build](../BUILD.md) §1 — three host launches undefined, eleven extension definitions; `/v1/rerank` rank order PASSes on the corpus in `bench/` against the served binary — stock Gufo `v0.43.0` core `b4ffa663`, and earlier `v0.42.0` core `4c07096a` binary sha256 `20b7319d00ca…` — with method, cells and the file-level stock-core verification in [Benchmarks](BENCHMARKS.md) |
 | GPU | AMD `gfx1151` | same runs |
 | Software | ROCm 10.1 / HIP 7.16 (`libamdhip64.so.7.16`), Linux | same runs |
 | Command | `gufo serve rerank`, `POST /v1/rerank` | `/ready` 200, `/v1/rerank` rank order PASS |
 | Model | Qwen3-Reranker-4B bf16 safetensors at the revision pinned in `models.lock.json` | `/opt/models/gufo/qwen3-reranker-4b`, probe accepted |
-| Input | Text query plus text documents | 16-document corpus, 1,612 `usage.total_tokens` per request |
+| Input | Text query plus text documents | 16-document corpus: the in-tree `bench/rerank_corpus.json` is 1,612 `usage.total_tokens` per request, the certified pre-scrub bytes the throughput grid runs on are 1,641 |
 | **Concurrency** | **1-16 in-flight requests per process, with the forward serialized** | 486 of 486 requests clean and rank order correct at `--max-connections` 2/3/4/8/16 across 40 trials, quiescent device |
 
 Anything outside that table is unsupported in the honest sense: nobody has run it, so there is no
-claim to defend. A stock Gufo release is the host this extension targets: the attention entry points
-whose signatures carry the packed-document row-key windows are defined inside the extension
-(`src/hip/kernels`, namespace `gufo::qwen3_reranker::hip`), so the host is never asked for a symbol
-it does not export. What the host must still match exactly is the set of four launches vendored as
-declarations in `src/hip/portable/ops.hpp` — `LaunchRMSNorm`, `LaunchBatchedRMSNorm`,
-`LaunchBatchedResidualAdd` and `LaunchBatchedSwiGLUActivation` — a mangled `Launch*` name covers
-every parameter, so a host older than `v0.42.0` fails at link; the `api_version` ceiling in
-`extension.json` is the mitigation — the host's manifest grammar admits an exclusive upper bound
-only in the floor's own MAJOR.MINOR series, so `">= 0.3.92, < 0.3.93"` pins the extension to the
-one Extension API revision these four signatures are verified against. See [ASSUMPTIONS.md](ASSUMPTIONS.md) A1 and A2.
+claim to defend. A stock Gufo release is the host this extension targets: eight of the eleven
+launches the reranker performs are defined inside the extension (`src/hip/kernels`, namespace
+`gufo::qwen3_reranker::hip`) — the packed-document attention trio and five kernel launches ported
+verbatim from the host's files at `v0.43.0` — so the host is never asked for a symbol it does not
+export. What the host must still match is the three launches forwarded from its public headers by
+`src/hip/portable/launch_thunks.hip` — `LaunchGEMV`, `LaunchHipblasGEMMBF16`,
+`LaunchBatchedEmbeddingLookup` — a mangled `Launch*` name covers every parameter, so a host that
+changes one fails at link or at module load, loudly. The `api_version` `">= 0.3.111"` in
+`extension.json` is a floor only: it refuses older hosts, while those three signatures sit on
+paths Gufo's own SURFACE record marks NO_PROMISE, so the floor gives them no protection — see
+[ASSUMPTIONS.md](ASSUMPTIONS.md) A1 and A2.
 
 Build labels below (`21d50fad…`, `20683f7`, `88f32d90`) name development builds and host commits
 that are not in this repository's history. They record which artifact a measurement was taken on;
@@ -75,7 +76,7 @@ the reproducible requirement is the host revision and the extension directory, n
   16 concurrent connections:** `20683f7` holds `device_mutex_` across the whole forward in
   `src/hip/runner.cpp`, and on that code 486 of 486 requests served with zero faults and
   `rank_order_identical` true in all 40 trials at `--max-connections` 2/3/4/8/16, with the throughput
-  cells at 1/2/4/8 streams (2,177.4/2,116.5/1,845.1/1,500.1 tok/s, recorded in
+  cells at 1/2/4/8 streams (2,674.9/2,704.1/2,805.2/2,842.4 tok/s on the `v0.4.0` grid, recorded in
   [Benchmarks](BENCHMARKS.md)) pass the same rank gate. That clean result
   is measured on a **quiescent device** — the co-resident llm was stopped for the run — so
   concurrency above two with a second model on the same GPU is untested, not proven safe.
@@ -90,7 +91,7 @@ the reproducible requirement is the host revision and the extension directory, n
 - **Cross-request coalescing is implemented and visible at the pack level.** The funnel in
   `src/batch.cpp` merges waiting callers into one forward, and `src/adapter.cpp:207` routes every
   request through it. Served throughput and rank order are clean at 1, 2, 4 and 8 streams, and on the
-  swept build throughput climbs across that range — 2,663.8 tok/s at one stream to 2,805.1 at eight on
+  `v0.4.0` grid throughput climbs across that range — 2,674.9 tok/s at one stream to 2,842.4 at eight on
   identical bytes, grid in [Benchmarks](BENCHMARKS.md). The dispatcher's pack sizes show it on the line:
   forwards at `rows=4992` and `rows=6656`, exact multiples of the `rows=1664` pack a single request
   produces. The route line carries a row count rather than a request id, so per-caller attribution comes
@@ -112,7 +113,7 @@ the reproducible requirement is the host revision and the extension directory, n
   sharing the dense config fields.
 - **Windows unverified**, and the `gfx1151` kernels are the only device target.
 - **No published artifact.** The only build route that works is a source build of a stock Gufo
-  `v0.42.0` checkout with this repository named in `GUFO_EXTENSION_DIRS`; `gufo extension install`
+  `v0.43.0` checkout with this repository named in `GUFO_EXTENSION_DIRS`; `gufo extension install`
   from a Git URL or the registry requires a public push that is not authorized.
 
 ## Filing a report
@@ -138,28 +139,27 @@ Security issues go to the maintainer privately rather than into a public issue.
 
 Maintained by the operator of the `gfx1151` fleet that runs this extension, as the sole user of record.
 
-Version `0.3.1` is what `extension.json` declares for this tree. There is no registry entry and no
-prebuilt artifact: a source build against a stock Gufo `v0.42.0` checkout is the install route.
+Version `0.4.0` is what `extension.json` declares for this tree. There is no registry entry and no
+prebuilt artifact: a source build against a stock Gufo `v0.43.0` checkout is the install route.
 
-The manifest declares the host range as `api_version: ">= 0.3.92, < 0.3.93"`. The floor is the
-Extension API reported by the only host this extension has ever been built and measured on: stock
-Gufo `v0.42.0`, core `4c07096a`. No host older than that has been run, so none is claimed. The
-ceiling is the mitigation for the four off-surface launch declarations in
-`src/hip/portable/ops.hpp`: the host's manifest grammar (cmake/GufoExtension.cmake) admits an
-exclusive upper bound only in the floor's own MAJOR.MINOR series — a bound like `< 0.4.0` is
-refused at configure — so the range admits exactly revision `0.3.92` and refuses any other host
-API instead of claiming an untested one.
+The manifest declares the host range as `api_version: ">= 0.3.111"` — a floor, with no ceiling.
+The floor is the Extension API of the host this release is certified against: stock Gufo `v0.43.0`,
+core `b4ffa663`. The range carries no ceiling because the extension owns eight of the eleven
+launches it performs (attention trio plus five kernel ports), and the three it still takes from
+the host are bound through the public headers, so a host that changes one fails loudly at link or at module
+load rather than silently mis-scoring. Older hosts are refused: below API revision `0.3.111` the
+extension may call a host that predates a signature it was verified against.
 
 Supported host revisions, stated as a list rather than a promise:
 
 | Host revision | Status |
 |---|---|
-| stock `v0.42.0` | **the supported host** — the extension defines its own packed-document attention, so nothing here asks the host for a non-stock symbol; the served rank-order and throughput rows in [Benchmarks](BENCHMARKS.md) were taken on a pure stock `v0.42.0` core |
-| a stock release newer than `v0.42.0` whose Extension API is still `0.3.92`, the only revision the `api_version` range `extension.json` declares | supported in principle, needs a rebuild and a re-run of the rank-order gate; the four vendored declarations must still match the host signatures |
-| a stock release older than `v0.42.0` | **unsupported** — the four launches in `src/hip/portable/ops.hpp` no longer match the host's, so the link fails |
+| stock `v0.43.0` | **the certified host** — core `b4ffa663`, Extension API `0.3.111`; the served rank-order gate and the `v0.4.0` throughput grid both run on it (binary `/opt/gufo/build/v0.43.0/gufo`, sha256 `8c5204d6a8e52394…`, extension measured at `2346688`), and the extension owns eight of its eleven launches, so nothing here asks the host for a non-stock symbol. Certification reaches Extension API `0.3.111` exactly — it is not a claim about any later API revision |
+| a stock release at or above `v0.43.0` (Extension API ≥ `0.3.111`) | supported by the manifest floor: rebuild, re-run the rank-order gate; the three header-forwarded launches must still match the host signatures, and the failure mode if one does not is a loud link or load error |
+| a stock release older than `v0.43.0` | **unsupported** — refused at configure by the `api_version` floor |
 
-Whether the supported-host contract is exactly `v0.42.0` or any release at or above the declared
-`api_version` floor is an open operator decision, recorded in [ASSUMPTIONS.md](ASSUMPTIONS.md) A17.
+The supported-host contract is the declared `api_version` floor, an operator decision recorded as
+closed in [ASSUMPTIONS.md](ASSUMPTIONS.md) A17.
 
 ## Obtaining help with weights
 

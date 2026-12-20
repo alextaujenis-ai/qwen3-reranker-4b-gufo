@@ -31,7 +31,7 @@
 #include "src/frame.hpp"
 #include "src/hip/failure.hpp"
 #include "src/hip/kernels/ops.hpp"
-#include "src/hip/portable/ops.hpp"
+#include "src/hip/portable/launch_thunks.hpp"
 #include "src/hip/tuned_gemm.hpp"
 #include "src/loader.hpp"
 #include "src/pack_plan.hpp"
@@ -40,28 +40,26 @@
 namespace gufo::qwen3_reranker {
 namespace {
 
-// The eight launches the reranker shares with stock gufo, all of them resolved
-// out of `gufo::qwen_family`, in two groups. The four below are the ones gufo's
-// extension API declares: they arrive through this extension's own device TU
-// (`src/hip/portable/launch_thunks.hip`), which includes the public headers
-// under hipcc and forwards each call, because those headers also define device
-// code a host compiler here cannot parse.
+// The three launches this extension still takes from the host are forwarded by
+// its own device TU (`src/hip/portable/launch_thunks.hip`), which includes the
+// public qwen kernel headers under hipcc and re-exports each call, because
+// those headers also define device code a host compiler here cannot parse.
 using gufo::qwen3_reranker::hip::LaunchBatchedEmbeddingLookup;
-using gufo::qwen3_reranker::hip::LaunchFloatToBfloat16;
 using gufo::qwen3_reranker::hip::LaunchGEMV;
 using gufo::qwen3_reranker::hip::LaunchHipblasGEMMBF16;
-// The other four are off-surface: declarations only, in `gufo::hip`, kept
-// against core's definitions and pending the owner decision recorded in
-// `src/hip/portable/ops.hpp`.
-using gufo::hip::LaunchBatchedResidualAdd;
-using gufo::hip::LaunchBatchedRMSNorm;
-using gufo::hip::LaunchBatchedSwiGLUActivation;
-using gufo::hip::LaunchRMSNorm;
 
-// The packed-document attention trio is NOT among the eight above: it is
-// compiled into this extension from src/hip/kernels and lives in namespace
-// gufo::qwen3_reranker::hip, aliased here.
+// Everything else the reranker launches is compiled into this extension from
+// src/hip/kernels and lives in namespace gufo::qwen3_reranker::hip, aliased
+// here: the packed-document attention trio and the five launches ported from
+// gufo v0.43.0 (`b4ffa663`) - norm.hip, prefill_norm.hip, prefill_residual.hip,
+// prefill_swiglu.hip, prefill_gemm.hip. The namespace keeps these definitions
+// from ever colliding with the host's same-named `gufo::hip` exports.
 namespace rr = gufo::qwen3_reranker::hip;
+using rr::LaunchBatchedResidualAdd;
+using rr::LaunchBatchedRMSNorm;
+using rr::LaunchBatchedSwiGLUActivation;
+using rr::LaunchFloatToBfloat16;
+using rr::LaunchRMSNorm;
 
 constexpr std::size_t kHeadRows = 2;
 constexpr std::size_t kUploadStagingBytes = 32ULL << 20;

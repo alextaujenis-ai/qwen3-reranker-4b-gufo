@@ -121,7 +121,7 @@ foreach(flavor IN ITEMS config length_policy pack_plan probe provider_registry
 endforeach()
 
 foreach(flavor IN ITEMS failure_class adapter runner_score tuned_gemm attention_refusal
-                    attention_wmma_shape)
+                    attention_wmma_shape wmma_multishape)
   gufo_extension_target(
     NAME qwen3_reranker_4b_${flavor}_test
     SOURCES
@@ -147,6 +147,12 @@ foreach(flavor IN ITEMS failure_class adapter runner_score tuned_gemm attention_
       set_tests_properties(qwen3_reranker_4b_attention_wmma_shape_test PROPERTIES
         SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
     endif()
+    if(flavor STREQUAL "wmma_multishape")
+      # Per-geometry FP64 oracle parity and packed-window behavior. Needs a
+      # device, no checkpoint; serial beside the other GPU flavors.
+      set_tests_properties(qwen3_reranker_4b_wmma_multishape_test PROPERTIES
+        SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+    endif()
     if(flavor STREQUAL "tuned_gemm")
       # Needs a device but no checkpoint; serial beside the other GPU flavors.
       set_tests_properties(qwen3_reranker_4b_tuned_gemm_test PROPERTIES
@@ -158,18 +164,23 @@ foreach(flavor IN ITEMS failure_class adapter runner_score tuned_gemm attention_
   endif()
 endforeach()
 
-# The packed-document attention trio is the extension's own device code: these
-# three translation units are ported from the gufo kernels (MIT, see
-# THIRD_PARTY.md) and compiled by the HIP compiler into the device tier, so the
-# extension defines its attention entry points instead of binding the host's.
-# Each file maps to one gufo kernel file, which keeps a future re-sync against a
-# newer release a three-way diff. Everything else in this extension stays plain
-# C++ that calls launch wrappers.
+# The eight device translation units of this extension. The attention trio and
+# the five ported launches are the extension's own kernel code: each maps to
+# one gufo kernel file, keeping a future re-sync against a newer release a
+# three-way diff (MIT, see THIRD_PARTY.md). Compiling them here means the
+# extension defines these entry points instead of binding the host's. The
+# basenames mirror the upstream files. Everything else in this extension stays
+# plain C++ that calls launch wrappers.
 gufo_extension_hip_sources(gufo_qwen3_reranker_4b_hip
   SOURCES
     src/hip/kernels/fused_rope_kv.hip
     src/hip/kernels/attention_wmma.hip
     src/hip/kernels/attention_batched.hip
+    src/hip/kernels/norm.hip
+    src/hip/kernels/prefill_norm.hip
+    src/hip/kernels/prefill_residual.hip
+    src/hip/kernels/prefill_swiglu.hip
+    src/hip/kernels/prefill_gemm.hip
     # The public qwen kernel headers carry device code, so the launchers that
     # come from them are compiled here rather than in src/hip/runner.cpp.
     src/hip/portable/launch_thunks.hip)

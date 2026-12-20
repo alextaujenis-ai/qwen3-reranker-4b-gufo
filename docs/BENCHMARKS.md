@@ -1,8 +1,8 @@
 # Benchmarks
 
-Two engines, one payload, one device. This document records how the numbers in
-[README.md](../README.md) were produced, the numbers themselves, and the checks that had to pass
-before any of them were quoted.
+One device, one client, engines measured one at a time — with each grid's payload and host named
+beside its numbers. This document records how the numbers in [README.md](../README.md) were produced,
+the numbers themselves, and the checks that had to pass before any of them were quoted.
 
 ## Method
 
@@ -30,6 +30,10 @@ before any of them were quoted.
   `top_n` 10, byte-identical request body to both engines. llama.cpp reports 1,612
   `usage.total_tokens` for it; the extension's own per-request total is
   also 1,612 (6,448 tokens over the 4 reps at one stream, 51,584 over the 32 at eight), so both sides divide by the same token base, and each engine's tok/s is computed on its own reported total.
+- **Payload per grid** — every grid block names its own corpus, and ratios are only drawn inside one
+  payload. The llama.cpp baseline and the `v0.1.0` column run on the above `e2d50d47…` (1,612 tokens per
+  request); `v0.2.0` through `v0.4.0` run on the certified pre-scrub bytes `c220371c…` (1,641), recovered
+  with `git show '8ce5e39^:bench/rerank_corpus.json'` and sha-verified on the box.
 - **Accounting** — wall clock: `sum(usage.total_tokens) / wall` across the measured requests. That
   denominator covers HTTP parsing, admission, queueing, tokenization, the forward, and
   serialization on both sides, which is why it is the only denominator used for a cross-engine
@@ -181,6 +185,140 @@ showed, and the `llama.cpp` column above stays the flat reference at every slot 
   all-document band **0.0115**, **0** gap-rule flips, Spearman **1.0**), with served scores byte-identical
   to `v0.2.0`'s `53b2cc93…` — as expected when no kernel math moved.
 
+### The v0.4.0 grid — kernel ownership moves, the measured rate does not
+
+`v0.4.0` moves five kernel launches — `LaunchRMSNorm`, `LaunchBatchedRMSNorm`,
+`LaunchBatchedResidualAdd`, `LaunchBatchedSwiGLUActivation`, `LaunchFloatToBfloat16` — out of the host
+and into this extension under `gufo::qwen3_reranker::hip`, deletes `portable/ops.hpp`, and trims the
+launch thunks to three forwarders. The bodies are verbatim ports from stock `v0.43.0`, so the release
+gate on throughput is parity with the certified `v0.3.x` grid rather than a new speed claim.
+
+| Cell | Streams | llama.cpp b13171 (bf16) | v0.3.x certified (warm) | v0.4.0 (warm) | v0.4.0 spread (pooled n=6) | v0.4.0 vs v0.3.x | v0.4.0 vs llama (cross-corpus) | Gates |
+|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| R1x | 1 | 1,102.5 | 2,680.4 | **2,674.9** | 2,657.3 – 2,721.1 (2.39 %) | within noise (−0.21 %) | **2.43x** | PASS |
+| R2x | 2 | 1,110.2 | 2,692.7 | **2,704.1** | 2,694.7 – 2,739.6 (1.66 %) | within noise (+0.42 %) | **2.44x** | PASS |
+| R4x | 4 | 1,098.8 | 2,802.6 | **2,805.2** | 2,798.2 – 2,835.0 (1.31 %) | within noise (+0.09 %) | **2.55x** | PASS |
+| R8x | 8 | 1,099.0 | 2,841.3 | **2,842.4** | 2,835.7 – 2,859.6 (0.84 %) | within noise (+0.04 %) | **2.59x** | PASS |
+
+**Parity, not gain.** Every delta sits inside the spread of its own cell in the column beside it —
+0.21 % against 2.39 %, 0.42 % against 1.66 %, 0.09 % against 1.31 %, 0.04 % against 0.84 % — and inside
+this box's 1.5 % two-run noise floor, defined under Questions as *What is the noise floor here?*, so
+no cell is a speedup and none is a regression. Vendoring relocated the device work; it did not change
+it.
+
+The spread column pools 3 repeats × 2 sweeps (n=6) where the certified `v0.3.x` column published the
+spread of a 2-sample pair, and a pooled estimate is mechanically wider because it can capture tail
+samples the pair never sees. On the certified basis this grid's R1x spreads were 1.81 % (sweep 1) and
+1.51 % (sweep 2), both under the 2 % cool-down trigger, so no cell is owed a re-run.
+
+Both sides of the parity comparison run corpus `c220371c…` with warmed hipBLASLt plans, which is what
+makes it a legal comparison: the
+serving process logged `event=hipblaslt plan_cache instance=rerank_ext status=loaded records=25
+shapes=5` and every `plan_source` line in the warm log reads `source=database` (5 database, 0
+heuristic).
+
+The `vs llama` column is the arithmetic of the two columns beside it — 2.4262 / 2.4357 / 2.5530 /
+2.5864 — and is labelled **cross-corpus** because the two sides are not the same payload: llama.cpp
+`b13171` is frozen on corpus `e2d50d47…` at 1,612 `usage.total_tokens` per request while this grid runs
+`c220371c…` at 1,641. That 1.8 % larger token base flatters the numerator, so the ratio is indicative
+of the gap, not a same-payload measurement of it.
+
+- **Host** — stock Gufo `v0.43.0`, core `b4ffa663` (`b4ffa663343bc76d565d554a91a4985e8fe005e7`),
+  Extension API `0.3.111`; the extension owns eight of the eleven launches and takes three from the
+  public headers.
+- **Binary** — `/opt/gufo/build/v0.43.0/gufo`, sha256 `8c5204d6a8e52394…`. Measured at extension
+  revision `2346688a4ceb5b5030c7fa043c75cd08267d0111`: the staged tree hashes `e877fde4647afd19…` for
+  `tests/wmma_multishape_test.cpp` and `3852bdff9625c1ea…` for `src/hip/kernels/ops.hpp`, both equal to
+  the committed blobs, so the measured tree is the published tree.
+- **Machine-readable record** — [`benchmarks.json`](benchmarks.json) carries the same numbers as typed
+  rows (served requests at 1/2/4/8 streams on 16 documents, the 40-document cell, load-to-ready and peak
+  device memory), each tied to the run id `gufo-2026-12-20-2346688-amd2`. It lists no llama.cpp row: the
+  rival column is frozen history, so it lives in the tables above rather than in a fresh release file.
+- **Box and date** — `amd2` (`gfx1151`), hand-served on `:8090` with `GUFO_DISPATCH_TELEMETRY=1`,
+  measured 2026-12-20.
+- **Payload** — corpus `c220371ccb3ad99cda24f2eb74429b182a91fa0ce53e0f127b2cd3997afaf998` (16 documents,
+  1,641 `usage.total_tokens` per request), recovered byte-exact with
+  `git show '8ce5e39^:bench/rerank_corpus.json'` and sha-verified on the box: the same bytes as the
+  certified `v0.3.x` grid.
+- **Cell shape** — `REPS` ladder 40/20/12/8 at 1/2/4/8 streams, `REPEATS=3`, two independent sweeps, so
+  each published cell is the median of 6 samples; harness `b661d3f349579baf`, identical to the
+  `v0.3.x` grid's.
+- **Rank gate first** — reference `bench/rerank_reference.json` at `d1aad75` (sha256 `8afc17c7…`,
+  `corpus_sha256=c220371c`): `rank_order_identical` true and `top_k_agreement` 1.0 in every cell, with
+  the fast-path counter green (`dispatches=2268 cache_hits=2263` on the gate run). That reference is a
+  live `Qwen3-Reranker-4B-oQ8e` capture, so this axis is **cross-precision bf16-vs-oQ8e**, not a
+  llama.cpp comparison — the llama.cpp bf16 capture `24f4594c…` sits on `e2d50d47…` and grades other
+  text. The reference's tail is tight: the pos4→pos5 gap is 0.00186 and the pos8–pos10 gaps are 4.1e-4
+  and 1.8e-4, so top-3 agreement is the hard gate and a tail flip at this pairing is instrument noise.
+- **Quiet box** — `pgrep -af "serve[ ]rerank"` reported one reranker and zero `llama-server` at every
+  cell bracket; GTT residency rose with pack depth (8.94 GB at R1x to 10.47 GB after R8x) and stayed
+  up, which is the resident arena plus a loaded plan cache, not a co-tenant.
+- **Route** — `event=attention route=wmma launches_fwd=36 layers=36 rows=1664 forwards=1
+  forwards_total=1 launches_total=36`: one accelerated launch per layer, and `rows` moves across the
+  ladder as packs grow.
+
+**FP32 golden parity on this binary — and the served scores are byte-identical.** Graded on
+`8c5204d6a8e52394…` against the goldens `rerank_corpus_fp32_amd2.json` (`4aa333ac…`) over their own
+corpus bytes `c220371c…`, sha-verified on the box — the strongest pairing available, since the goldens
+and the payload are the same text. `frame margin_chat_frame`, gap rule 0.15.
+
+| Band | Docs | Mean abs delta | p99 | Max | Gap-rule flips | Spearman | Top-1 equal | Verdict |
+|---:|---:|---:|---:|---:|---:|---:|---|---|
+| 7.0 — decision zone | 6 | **0.0083** | 0.0165 | 0.0165 | **0** | **1.0** | yes | **PASS** |
+| 999 — all documents | 16 | **0.0115** | 0.0325 | 0.0325 | **0** | **1.0** | yes | **PASS** |
+
+The served-score capture hashes to `53b2cc9305c5ef709fcdcca5f12757f2e2b76b9549aef67cda2277e97b67d83b`
+— the collection of record since it was first certified on the `v0.2.0` sweep binary
+`6cdfbcec61928c26…`, matched by `v0.3.0`, and matched again here: a **three-version-stable numerics
+chain** `v0.2.0 → v0.3.x → v0.4.0` on one digest. Five kernel launches were replaced with ports
+and every score came out the same byte, which is the numeric proof that the ports are faithful, and it
+is the reason the throughput table is read as parity rather than as a new engine.
+
+### Long-document profile — 40 documents in one request, 2026-12-20
+
+The grid above is a 16-document request. This cell asks what one request looks like when the document
+set is 40 documents / ~24,000 words, on the same `amd2` box, the same binary `8c5204d6a8e52394…` and
+the same warmed plan cache.
+
+| Measure | Value | Basis |
+|---|---|---|
+| Request wall time | **15.03 s** (three timed repeats at 2,826.6 – 2,834.1 tok/s) | concurrency 1, median |
+| Input token rate | **2,829.8 tok/s** (2,826.6 – 2,834.1, 0.27 % spread) | 42,519 `prompt_tokens` / wall |
+| Documents per second | **2.66** | 40 / wall |
+| Load-to-ready | **3.00 s** (3.04 / 3.00 / 3.00) | page cache evicted each run, exec → first 200 `/health` |
+| Peak device memory | **10,946,695,168 B (10.19 GiB)** | hipMemGetInfo total−free peak (15,212,085,248) minus the no-server baseline (4,265,390,080), sampled at 100 ms in separate processes |
+| Rank axis | **null — by design** | no certified reference exists over corpus `0bab168fb60810fe…`, so the axis reports null with this note rather than a verdict |
+
+For scale, the same build answers a 16-document / 1,641-token request in 0.6135 s at one stream: the
+40-document request carries 25.9x the tokens (42,519 against 1,641) in 24.5x the wall clock, so the packing path stays linear in
+the document set with no per-request cliff.
+
+Correctness for this payload rests on the parity result above — served scores byte-identical to
+`53b2cc93…` and both golden bands PASS — not on a rank comparison against a reference that does not
+exist for these bytes.
+
+Two things a reader should take from the cell:
+
+- **No `--context` on a rerank serve line.** The rerank modality registers `--model` plus the server
+  options and nothing else; asking for a context window is refused outright:
+
+  ```
+  error: unexpected argument '--context' found
+    Usage: gufo serve rerank --model <DIR> --port <N>
+  ```
+
+  The cell is therefore `measured-at-native-ceiling`: `--max-length 8192 --max-batch-tokens 8192`,
+  documents unshrunk. That is sufficient because the 42,519-token figure is the **sum** across 40
+  separate (query, document) pairs — about 1,063 tokens each — not one sequence, and every document is
+  capped below the 8,192-row pack limit by the adapter. The server confirms it: `prompt_tokens=41089,
+  documents=40`, pack rows observed at 7,296 / 8,192 / 3,456, six forwards for the request.
+- **hipMemGetInfo is only comparable across processes.** The reading is constant while any HIP context
+  of the sampling process itself is alive, so repeated samples from one process never move. The valid
+  method — and the one used here — is one measurement with no server resident and another with the
+  server resident, subtracted. GTT (`mem_info_gtt_used`) agrees within 0.4 % (idle 18,706,432 → loaded
+  8,423,559,168 → in-flight 10,932,264,960) and is corroboration only; the published figure comes from
+  hipMemGetInfo.
+
 ## Score parity against the reference
 
 This block is the `v0.1.0` grid's parity gate: llama.cpp's capture over the post-scrub corpus
@@ -278,9 +416,12 @@ question anyone is asking, which is "what do I get over what I already have?"
 
 **Why does the ratio move with concurrency?** Because the two engines scale differently, not
 because the payload changes. This extension is serial across the forward — a mutex hands the device
-one forward at a time — so admitting more streams buys headroom in the batch, not another device:
-this extension measured 2,177.4 tok/s at one stream and 1,500.1 at eight — it gives back
-31 % of its throughput while median latency rises from 0.59 s to 6.93 s. llama.cpp's slots are independent contexts, and a rerank request is one forward
+one forward at a time — so admitting more streams buys headroom in the batch, not another device.
+What that headroom is worth depends on how much of the batch is wasted work: on the un-swept `v0.1.0`
+build more streams meant more masked-off key tiles, and throughput fell from 2,177.4 tok/s at one
+stream to 1,500.1 at eight (−31 %) while median latency rose from 0.59 s to 6.93 s. Opening the packed
+key sweep at each row-block's own window turned that curve upward — the shipping build climbs from
+2,674.9 at one stream to 2,842.4 at eight on the same payload. llama.cpp's slots are independent contexts, and a rerank request is one forward
 over the whole document batch, so they never engage: with eight slots live for every cell it measured
 1098.8–1110.2 tok/s (worst repeat-to-repeat spread 1.34 %) while its median latency grew from 1.46 s
 at one stream to 9.18 s at eight. The slots were there and the throughput never moved. The ratio is
@@ -293,10 +434,14 @@ from. It does not prove the scores are better than anyone else's, and it does no
 outside the corpus — a document long enough to truncate, or a different instruction, is a different
 measurement and would need its own capture.
 
-**What is the noise floor here?** Worst repeat-to-repeat spread across the cells above is
-1.34 % (llama.cpp R2x; every other cell was under 0.9 %), and a cell must span at least a second of wall clock to count, so run-to-run noise
-stays well inside the gaps this table quotes. Differences below about 1.5 % between two
-runs of the same cell on this box are not a result; treat them as the instrument. Anything measured on
+**What is the noise floor here?** On the certified 2-sample basis the widest cell spread in the table is
+1.56 % (`v0.3.0` R1x); llama.cpp's worst cell is 1.34 % at R2x and every other cell of that engine was
+under 0.9 %. The `v0.4.0` grid reports a pooled n=6 spread instead, which is mechanically wider than a
+pair spread because it can capture tail samples a pair never sees: its R1x figure is 2.39 % pooled
+against 1.81 % and 1.51 % per sweep. A cell must span at least a second of wall clock to count. So:
+differences below about 1.5 % between two runs of the same cell on this box are not a result, and a
+comparison is only quotable when both sides use the same estimator — which is why the `v0.4.0` parity
+statement leans on the per-sweep numbers beside the certified pairs, not on the pooled column. Anything measured on
 a busy device — a second model resident, another tenant — is outside this table entirely: co-tenancy
 is unmeasured at this revision, and [Support](SUPPORT.md) lists a quiescent device as part of the
 supported configuration.
@@ -323,11 +468,20 @@ BASE=http://127.0.0.1:8101 MODEL=qwen3-reranker-4b-bf16 STREAMS=1 REPS=4 REPEATS
 
 ### Traps that have destroyed cells
 
+- Asking the rerank server for a context window. `serve rerank` registers `--model` plus the server
+  options and nothing else, so `--context 49152` is refused with
+  `error: unexpected argument '--context' found`. A long-document cell runs at the native ceiling
+  (`--max-length 8192 --max-batch-tokens 8192`) and says so; the per-document cap in the adapter means a
+  ~1,100-token document never needed a wider window.
+
 - Editing a systemd drop-in without `systemctl daemon-reload` keeps the unit systemd already loaded,
   so a cell runs with the multiplier you meant and reports the one you did not get. After any edit:
   `daemon-reload`, restart, re-read and sha `/proc/<MainPID>/exe`.
 - Load a co-resident model before the reranker. Starting the reranker first starves it and the other
   server exits on a device-memory refusal mid-window.
+- Sampling `hipMemGetInfo` twice from one process. The reading is constant while any HIP context of
+  the sampler's own is alive, so the second sample never moves and the delta comes out zero. Baseline and
+  peak must come from separate processes: one run with no server resident, one with the server resident.
 - The model id is build-specific: an in-tree build answers `Qwen3-Reranker-4B`, this extension
   answers `qwen3-reranker-4b`, and `llama-server` answers whatever alias it was served with. A client
   pinned to the wrong id measures nothing.

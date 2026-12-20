@@ -1,16 +1,18 @@
 #ifndef GUFO_QWEN3_RERANKER_HIP_KERNELS_OPS_HPP_
 #define GUFO_QWEN3_RERANKER_HIP_KERNELS_OPS_HPP_
 
-// Extension-owned attention entry points: declarations for the three kernel
-// translation units compiled into this extension's .so by
-// gufo_extension_hip_sources (fused_rope_kv.hip, attention_wmma.hip,
-// attention_batched.hip).
+// Extension-owned kernel entry points: declarations for the eight translation
+// units compiled into this extension's archive by gufo_extension_hip_sources
+// (fused_rope_kv.hip, attention_wmma.hip, attention_batched.hip, norm.hip,
+// prefill_norm.hip, prefill_residual.hip, prefill_swiglu.hip,
+// prefill_gemm.hip).
 //
-// These are the packed-document attention ops the reranker forwards through.
-// Their bodies are ported from gufo-org/gufo (MIT License) at tag `v0.42.0`
-// (`4c07096a`) and attributed in the `gufo` section of THIRD_PARTY.md, but they are
-// *definitions here*, not extern declarations: gufo's own `gufo::hip` versions
-// lack the packed-document parameters, so this extension must not bind to them.
+// The attention trio below carries the packed-document ops the reranker
+// forwards through. Its bodies are ported from gufo-org/gufo (MIT License)
+// at tag `v0.42.0` (`4c07096a`) and attributed in the `gufo` section of
+// THIRD_PARTY.md, but they are *definitions here*, not extern declarations:
+// gufo's own `gufo::hip` versions lack the packed-document parameters, so this
+// extension must not bind to them.
 // Everything here therefore lives in its own namespace - a definition of a
 // `gufo::hip::Launch*` name inside this .so would be an ODR violation against
 // `gufo::qwen_family`, which still defines and exports them, and the dynamic
@@ -72,6 +74,43 @@ void LaunchBatchedAttention(
     std::uint32_t num_kv_heads, std::uint32_t head_dim,
     const std::uint32_t* row_key_begin, std::size_t max_score_window,
     bool skip_kv_write, hipStream_t stream = nullptr);
+
+// --- Ported kernel launches: five TUs compiled into this extension ----------
+//
+// Definitions live in the src/hip/kernels files named beside each declaration,
+// ported verbatim from gufo v0.43.0 (`b4ffa663`) and attributed in the `gufo`
+// section of THIRD_PARTY.md. The same ODR rule as the attention trio governs
+// them: a `Launch*` mangled name covers every parameter type, and the host
+// still defines and exports its own `gufo::hip` versions, so a same-mangled
+// definition here would bind silently to whichever definition the linker meets
+// first - hence `gufo::qwen3_reranker::hip`, never `gufo::hip`. Kernel bodies
+// stay byte-identical to upstream so a future re-sync is a three-way diff; only
+// the default arguments are dropped, which no reranker call site relied on.
+
+/// norm.hip - out = (x / sqrt(mean(x^2) + eps)) * weight, one row.
+void LaunchRMSNorm(const float* x, const float* weight, float* out,
+                   std::size_t dim, float eps, hipStream_t stream);
+
+/// prefill_norm.hip - batched RMSNorm across B tokens (optional BF16 output).
+void LaunchBatchedRMSNorm(const float* x, const float* weight, float* out,
+                          void* out_bf16, std::size_t batch_size,
+                          std::size_t dim, float eps, hipStream_t stream);
+
+/// prefill_residual.hip - batched residual add across B tokens; `out` may
+/// alias `a` (the runner adds into the hidden row in place).
+void LaunchBatchedResidualAdd(const float* a, const float* b, float* out,
+                              std::size_t batch_size, std::size_t dim,
+                              hipStream_t stream);
+
+/// prefill_swiglu.hip - out = (gate * sigmoid(gate)) * up (optional BF16).
+void LaunchBatchedSwiGLUActivation(const float* gate, const float* up,
+                                   float* out, void* out_bf16,
+                                   std::size_t num_elements,
+                                   hipStream_t stream);
+
+/// prefill_gemm.hip - convert a float buffer to bfloat16 on device.
+void LaunchFloatToBfloat16(const float* in, void* out,
+                           std::size_t num_elements, hipStream_t stream);
 
 }  // namespace gufo::qwen3_reranker::hip
 

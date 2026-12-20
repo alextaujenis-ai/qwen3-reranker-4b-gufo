@@ -10,15 +10,22 @@ derived from gufo carries gufo's notice below.
 | Project | gufo |
 | Source | <https://github.com/gufo-org/gufo> |
 | License | MIT |
-| Port base | [`v0.42.0`](https://github.com/gufo-org/gufo/tree/4c07096a292d2ae55860fab8996bac94c3f8f513) — [`4c07096a`](https://github.com/gufo-org/gufo/commit/4c07096a292d2ae55860fab8996bac94c3f8f513), "chore(main): release 0.42.0 (#1963)" |
+| Port bases | attention trio: [`v0.42.0`](https://github.com/gufo-org/gufo/tree/4c07096a292d2ae55860fab8996bac94c3f8f513) — [`4c07096a`](https://github.com/gufo-org/gufo/commit/4c07096a292d2ae55860fab8996bac94c3f8f513), "chore(main): release 0.42.0 (#1963)" · five kernel-launch ports: [`v0.43.0`](https://github.com/gufo-org/gufo/tree/b4ffa663343bc76d565d554a91a4985e8fe005e7) — [`b4ffa663`](https://github.com/gufo-org/gufo/commit/b4ffa663343bc76d565d554a91a4985e8fe005e7) |
 
-Every port under `src/hip/` is derived from that release. Each file's header names the upstream
-path and region it was taken from; the last public commit to touch each upstream file at
-`v0.42.0` is listed here so a reviewer can open the exact source:
+Every port under `src/hip/` is derived from the release named beside it in the table below. Each
+file's header names the upstream path, region and blob sha it was taken from; the last public
+commit to touch each upstream file at that tag is listed here so a reviewer can open the exact
+source:
 
-| Upstream file at `v0.42.0` | Last public commit |
+| Upstream file at the tag beside it | Last public commit |
 |---|---|
+| `src/families/qwen/kernels/norm.hip` (`v0.43.0`) | [`ad5b5706`](https://github.com/gufo-org/gufo/commit/ad5b57065ac0c43632667019003a5886254d047d) — perf(lora): fuse steering vectors into the captured decode and prefill graphs (#2070) |
+| `src/families/qwen/kernels/prefill_norm.hip` (`v0.43.0`) | [`6b6a6b04`](https://github.com/gufo-org/gufo/commit/6b6a6b04fab46f610d1725368cdd2db3e5b2c3ce) — feat(extensions): add source extension infrastructure and separate model execution (#911) |
+| `src/families/qwen/kernels/prefill_residual.hip` (`v0.43.0`) | [`6b6a6b04`](https://github.com/gufo-org/gufo/commit/6b6a6b04fab46f610d1725368cdd2db3e5b2c3ce) — feat(extensions): add source extension infrastructure and separate model execution (#911) |
+| `src/families/qwen/kernels/prefill_swiglu.hip` (`v0.43.0`) | [`6b6a6b04`](https://github.com/gufo-org/gufo/commit/6b6a6b04fab46f610d1725368cdd2db3e5b2c3ce) — feat(extensions): add source extension infrastructure and separate model execution (#911) |
+| `src/families/qwen/kernels/prefill_gemm.hip` (`v0.43.0`) | [`6b6a6b04`](https://github.com/gufo-org/gufo/commit/6b6a6b04fab46f610d1725368cdd2db3e5b2c3ce) — feat(extensions): add source extension infrastructure and separate model execution (#911) |
 | `src/families/qwen/kernels/prefill_rope.hip` | [`6b6a6b04`](https://github.com/gufo-org/gufo/commit/6b6a6b04fab46f610d1725368cdd2db3e5b2c3ce) — feat(extensions): add source extension infrastructure and separate model execution (#911) |
+| `src/families/qwen/hip_common/attention_policy.hpp` (`v0.42.0`) | [`aae29a68`](https://github.com/gufo-org/gufo/commit/aae29a6897c3007a80af6c13c7eafae9407de4f9) — fix(qwen): undef the attention host-device macro after its use (#1948) |
 | `src/families/qwen/kernels/attention_batched.hip` | [`7b3eb3bc`](https://github.com/gufo-org/gufo/commit/7b3eb3bc60d346344826d91621da81a7a8a3a01f) — refactor(qwen): take the batched attention scale from AttentionScale (#1949) |
 | `src/families/qwen/kernels/attention_wmma.hip` | [`841b491c`](https://github.com/gufo-org/gufo/commit/841b491c6ece5dfb367be945a24309d5d987888c) — refactor(qwen): derive the WMMA attention scale from head_dim (#1921) |
 | `src/families/qwen/kernels/hipblaslt_gemm.hip` | [`e66f4508`](https://github.com/gufo-org/gufo/commit/e66f4508b71d4b2776f094bf7e1afad3f1785ef2) — feat(hipblaslt): report the plan cache state at start-up (#1920) |
