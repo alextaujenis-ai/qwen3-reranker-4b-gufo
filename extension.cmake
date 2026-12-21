@@ -75,7 +75,7 @@ set(skip_77_flavors loader)
 # is absent, so a box that never provisioned it cannot report a green run over
 # bytes it never compared. provider_registry exercises the shipped registry
 # with a fake provider and runs everywhere.
-foreach(flavor IN ITEMS config length_policy pack_plan probe provider_registry
+foreach(flavor IN ITEMS config length_policy pack_plan dedup probe provider_registry
                         batch frame tokenizer loader plan_database)
   gufo_extension_target(
     NAME qwen3_reranker_4b_${flavor}_test

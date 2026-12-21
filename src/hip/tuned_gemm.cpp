@@ -99,6 +99,9 @@ struct Plan {
   std::size_t batch_size{0};
   std::size_t m{0};
   std::size_t k{0};
+  // Element stride of A's rows; the plan cache stays keyed (batch, m, k)
+  // because every caller derives lda from k, so one key owns one stride.
+  std::size_t lda{0};
   hipblasLtMatmulDesc_t operation{nullptr};
   hipblasLtMatrixLayout_t a_layout{nullptr};
   hipblasLtMatrixLayout_t x_layout{nullptr};
@@ -126,13 +129,16 @@ struct Plan {
 
 // Creates the operation and the three layouts for
 // Y[batch,m](f32) = A[m,k](bf16)^T * X[k,batch](bf16), matching the host
-// branch's CreateHipblasLtDescriptorPlan.
+// branch's CreateHipblasLtDescriptorPlan. `lda` is the element stride of A's
+// rows; only the A layout reads it — X and Y stay contiguous.
 [[nodiscard]] std::unique_ptr<Plan> CreatePlan(std::size_t batch_size,
-                                               std::size_t m, std::size_t k) {
+                                               std::size_t m, std::size_t k,
+                                               std::size_t lda) {
   auto plan = std::make_unique<Plan>();
   plan->batch_size = batch_size;
   plan->m = m;
   plan->k = k;
+  plan->lda = lda;
   if (hipblasLtMatmulDescCreate(&plan->operation, HIPBLAS_COMPUTE_32F,
                                 HIP_R_32F) != HIPBLAS_STATUS_SUCCESS) {
     return nullptr;
@@ -144,7 +150,7 @@ struct Plan {
       HIPBLAS_STATUS_SUCCESS) {
     return nullptr;
   }
-  if (hipblasLtMatrixLayoutCreate(&plan->a_layout, HIP_R_16BF, k, m, k) !=
+  if (hipblasLtMatrixLayoutCreate(&plan->a_layout, HIP_R_16BF, k, m, lda) !=
           HIPBLAS_STATUS_SUCCESS ||
       hipblasLtMatrixLayoutCreate(&plan->x_layout, HIP_R_16BF, k, batch_size,
                                   k) != HIPBLAS_STATUS_SUCCESS ||
@@ -512,7 +518,8 @@ TunedProjectionGemm::~TunedProjectionGemm() = default;
 
 bool TunedProjectionGemm::Run(const void* a_bf16, const void* x_bf16, float* y,
                               std::size_t batch_size, std::size_t m,
-                              std::size_t k, hipStream_t stream) {
+                              std::size_t k, std::size_t lda,
+                              hipStream_t stream) {
   if (a_bf16 == nullptr || x_bf16 == nullptr || y == nullptr ||
       batch_size == 0 || m == 0 || k == 0 ||
       !TunesProjectionShape(batch_size, m, k)) {
@@ -532,7 +539,7 @@ bool TunedProjectionGemm::Run(const void* a_bf16, const void* x_bf16, float* y,
   const bool plan_cache_hit = plan != nullptr;
   std::unique_ptr<Plan> resolved;
   if (plan == nullptr) {
-    resolved = CreatePlan(batch_size, m, k);
+    resolved = CreatePlan(batch_size, m, k, lda);
     if (resolved == nullptr) {
       impl_->refused.emplace_back(m, k);
       return false;

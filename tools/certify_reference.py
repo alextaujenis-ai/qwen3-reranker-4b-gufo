@@ -45,6 +45,8 @@ def verify(corpus_path, reference_path):
 
 def capture(base, model, repeats, corpus_path, out_path, source):
     """Capture the reference from a live /v1/rerank; refuse a nondeterministic engine."""
+    # post() resolves its target from bench.BASE at call time; point it at --base.
+    bench.BASE = base
     with open(corpus_path) as fh:
         corpus = json.load(fh)
     bodies = []

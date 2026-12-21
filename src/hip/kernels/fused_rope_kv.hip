@@ -38,7 +38,9 @@ __launch_bounds__(256, 4) __global__ void BatchedFusedQKNormRoPEKvWriteKernel(
     std::uint32_t start_pos, std::size_t batch_size, std::uint32_t max_context,
     std::uint32_t num_heads, std::uint32_t num_kv_heads, std::uint32_t head_dim,
     std::uint32_t rotary_dim, float rope_theta, float eps,
-    const std::uint32_t* __restrict__ row_key_begin) {
+    const std::uint32_t* __restrict__ row_key_begin,
+    const std::uint32_t* __restrict__ row_prefix_end,
+    const std::uint32_t* __restrict__ row_prefix_begin) {
   const std::size_t b = blockIdx.y;
   const std::uint32_t block = blockIdx.x;
   const std::size_t tid = threadIdx.x;
@@ -50,8 +52,20 @@ __launch_bounds__(256, 4) __global__ void BatchedFusedQKNormRoPEKvWriteKernel(
   const std::uint32_t cur_pos = start_pos + static_cast<std::uint32_t>(b);
   // Packed documents each start at position zero, while the KV cache row stays
   // the absolute packed row, so the RoPE position is a separate value.
-  const std::uint32_t rope_pos =
-      row_key_begin != nullptr ? cur_pos - row_key_begin[b] : cur_pos;
+  // A deduped pack hoists one query group's head to rows
+  // `[row_prefix_begin, row_prefix_end)`: a row's rope position is its offset
+  // behind `row_key_begin - (row_prefix_end - row_prefix_begin)`, so a suffix
+  // continues its document's own position stream past the group's head and a
+  // head row restarts at zero wherever its head sits in the pack. With no
+  // arrays (or all-zero) this is byte-for-byte the shipped arithmetic.
+  const std::uint32_t hoisted =
+      row_prefix_end != nullptr
+          ? row_prefix_end[b] -
+                (row_prefix_begin != nullptr ? row_prefix_begin[b] : 0U)
+          : 0U;
+  const std::uint32_t origin =
+      row_key_begin != nullptr ? row_key_begin[b] - hoisted : 0U;
+  const std::uint32_t rope_pos = cur_pos - origin;
   __shared__ float s_norm[256];
 
   const std::size_t head_total = static_cast<std::size_t>(num_heads) * head_dim;
@@ -201,13 +215,16 @@ void LaunchBatchedFusedQKNormRoPEKvWrite(
     std::uint32_t max_context, std::uint32_t num_heads,
     std::uint32_t num_kv_heads, std::uint32_t head_dim,
     std::uint32_t rotary_dim, float rope_theta, float eps,
-    const std::uint32_t* row_key_begin, hipStream_t stream) {
+    const std::uint32_t* row_key_begin,
+    const std::uint32_t* row_prefix_end, const std::uint32_t* row_prefix_begin,
+    hipStream_t stream) {
   const dim3 grid(num_heads + num_kv_heads,
                   static_cast<unsigned int>(batch_size));
   BatchedFusedQKNormRoPEKvWriteKernel<<<grid, 256, 0, stream>>>(
       q, k, v, q_weight, k_weight, q_out, k_out, k_cache, v_cache,
       static_cast<__half*>(k_cache_f16), static_cast<__half*>(v_cache_f16),
       layer_idx, start_pos, batch_size, max_context, num_heads, num_kv_heads,
-      head_dim, rotary_dim, rope_theta, eps, row_key_begin);
+      head_dim, rotary_dim, rope_theta, eps, row_key_begin, row_prefix_end,
+      row_prefix_begin);
 }
 }  // namespace gufo::qwen3_reranker::hip

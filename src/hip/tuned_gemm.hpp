@@ -57,8 +57,8 @@ struct TunedGemmCounters {
 /// :151, `SelectHeuristicAlgorithm` :284), which keeps the served scores on the
 /// certified accumulation order; attribution in THIRD_PARTY.md (`gufo` section).
 ///
-/// Every refusal is survivable: `Run` returns false and the caller runs the
-/// stock `LaunchHipblasGEMMBF16` (hipBLAS, beta = 0), so a declined shape, a
+/// Every refusal is survivable: `Run` returns false and the caller runs its
+/// own hipBLAS leg (hipBLAS, beta = 0, same lda), so a declined shape, a
 /// library that stopped cooperating, or a null operand all produce correct
 /// numbers on the slow path.
 class TunedProjectionGemm {
@@ -76,13 +76,16 @@ public:
   TunedProjectionGemm& operator=(const TunedProjectionGemm&) = delete;
 
   /// Computes Y[batch, m] = X_bf16[batch, k] * A_bf16[m, k]^T with FP32
-  /// accumulation and FP32 output. Returns false — having computed nothing
+  /// accumulation and FP32 output. `lda` is the element stride between the
+  /// rows of A in device memory (row length of the uploaded buffer); the
+  /// caller passes the pitch it uploaded the weights at, `k` when the
+  /// buffer is contiguous. Returns false — having computed nothing
   /// the caller must keep — when the shape is not admitted, an operand is
   /// null, or hipBLASLt declines the plan or fails the enqueue; the caller's
   /// hipBLAS fall-through then owns Y.
   bool Run(const void* a_bf16, const void* x_bf16, float* y,
            std::size_t batch_size, std::size_t m, std::size_t k,
-           hipStream_t stream = nullptr);
+           std::size_t lda, hipStream_t stream = nullptr);
 
   [[nodiscard]] TunedGemmCounters counters() const;
 

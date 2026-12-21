@@ -5,45 +5,56 @@ AMD `gfx1151`. It registers a `rerank` provider, so `gufo serve rerank` answers 
 one query, N documents, one relevance score each — using the official checkpoint's own chat frame,
 scored off the `yes`/`no` rows of the language-model head.
 
-**Where it stands.** Builds and runs on a **stock Gufo
-[`v0.43.0`](https://github.com/gufo-org/gufo/releases/tag/v0.43.0)** checkout, no fork,
-no patched host: eight of the eleven launches the reranker performs are compiled into the extension,
-and the manifest bounds the host by `api_version` floor only. The `v0.4.0` column of the grid below is
-measured on that host; each release re-runs the grid on the stock host of its own release. The grid of
-record is **2,674.9 tok/s** at one stream and **2,842.4 at eight** against llama.cpp `b13171`'s flat
-1,102.5 / 1,099.0 on the same device and the same bf16 weights (**2.43x** at one stream, **2.59x** at
-eight), with **0** rank-order flips.
+**Where it stands.** **7,612.1 tok/s at one stream, rising to 8,623.2 at eight** — **2.85x–3.03x**
+this extension's own `v0.4.1` certified grid (2,674.9 / 2,704.1 / 2,805.2 / 2,842.4) and **6.90x–7.85x**
+llama.cpp `b13171`'s flat 1,102.5 / 1,110.2 / 1,098.8 / 1,099.0 on the same device and the same bf16
+weights. The ordering is exact everywhere it was gated: `rank_order_identical` true with
+`top_k_agreement` 1.0 in every cell against the certified llama.cpp capture `24f4594c…`, and against
+the **FP32 golden** standard built on CPU with HF `transformers` the margins hold at mean absolute
+delta **0.0077**, p99 **0.0235**, Spearman **1.0**, **0** rank flips. Every number here was measured
+on `gfx1151` 2026-12-21 over corpus `e2d50d47…` (16-doc) and `60e11e64…` (40-doc). Builds and runs on
+a **stock Gufo
+[`v0.43.0`](https://github.com/gufo-org/gufo/releases/tag/v0.43.0)** checkout, no fork, no patched
+host: eight of the eleven launches the reranker performs are compiled into the extension, and the
+manifest bounds the host by `api_version` floor only.
 
-`v0.4.0` is the release that moves those five kernel launches out of the host and into this extension,
-and it reads the way a relocation should: throughput holds at the certified `v0.3.x` rate in every cell
-(−0.21 %, +0.42 %, +0.09 %, +0.04 % — all inside the certified grid's own widest cell spread of 1.56 %
-at R1x, so no cell is a gain or a regression), and the served scores come back **byte-identical** to
-the collection of record `53b2cc93…` — the digest `v0.2.0` and `v0.3.x` also served, so the numerics
-are stable across three versions. Against the FP32 golden reference built on CPU with HF
-`transformers`, graded on the
-shipping binary over the goldens' own corpus bytes, both bands PASS: mean absolute margin delta
-**0.0083** in the decision zone, **0.0115** over all 16 documents, **0** gap-rule flips, Spearman
-**1.0**. The packed key sweep opens at the row-block window, which is what turns the concurrency curve
-upward: **+49.2 %** at eight streams over the same bytes un-swept. Host, extension, binary and
-served-score digests behind every number are recorded with the method in
-[docs/BENCHMARKS.md](docs/BENCHMARKS.md). Everything below is what runs today.
+**Two mechanisms, both always on.** *Shared-prefix dedup*: every scored sequence is
+`[system prefix][<Instruct>/<Query>/<Document> head][body][tail]`, so within a request every document
+shares its head; a pack hoists that shared span once and packs the document suffixes behind it,
+executing `T − (P−1)·S` rows instead of `T` — up to ~3x fewer rows on short-document ranking. The
+union visibility mask gives every row exactly the keys it saw before, so the ranking is exact by
+construction; the WMMA tile sweep visits that same visible set in a new order, so logits can move in
+the last ULPs, and every cell measured so far came back with **0 rank flips**. *Weight pitch*: the
+seven projection weights per layer upload at `k + 64` elements of pitch — rows verbatim, pad zeroed —
+and both GEMM legs carry the wider `lda`, so matrix-core reads stride aligned rows. Together they add
+**+13.1 %** on the one-stream cell over the dedup-only build and **+8.0 %** on the 40-document cell
+over the wave-4 baseline. Host, extension, binary and reference digests behind every number are
+recorded with the method in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). Everything below is what runs
+today.
 
 ## Highlights
 
 - **Stock host, BF16 native** — compiles into a stock Gufo `v0.43.0` release, loads the official
   `Qwen/Qwen3-Reranker-4B` safetensors directly, and answers standard `/v1/rerank` shapes.
-- **Ahead of llama.cpp in every cell** — 2,674.9 tok/s at one stream vs llama.cpp's 1,102.5 (2.43x),
-  and pulling further ahead at eight streams: 2,842.4 vs 1,099.0 (2.59x).
-- **Two parity gates, not one** — against llama.cpp's certified capture, median absolute score delta
-  3.97e-05, worst 0.0061, 0 rank-order flips, `top_k_agreement` 1.0; against the **FP32 golden**
-  reference built in fp32 on CPU, mean absolute margin delta **0.0083** in the decision zone and
-  **0.0115** over all 16 documents, 0 flips and Spearman 1.0 at both bands.
+- **Ahead of llama.cpp in every cell, by 6.9x–7.9x** — 7,612.1 tok/s at one stream vs llama.cpp's
+  1,102.5 (6.90x), rising to 8,623.2 vs 1,099.0 at eight (7.85x): same corpus, same client, rank gate
+  passed before any number was recorded.
+- **Shared-prefix dedup, always on** — the template head every document shares is scored once per pack
+  (`T − (P−1)·S` rows instead of `T`): up to ~3x fewer rows on short-document ranking, rank-exact by
+  design, nothing to configure.
+- **Pitched weight upload** — the seven projection weights per layer load at `k + 64` elements of pitch
+  and both GEMM legs carry the wider `lda`, so matrix-core reads stride aligned rows: **+13.1 %** at
+  one stream over the dedup-only build.
+- **Accuracy holds against the fp32 standard** — mean absolute margin delta **0.0077**, p99 **0.0235**,
+  **0** gap-rule flips, Spearman **1.0**, top-1 equal, against the HF `transformers` fp32 goldens over
+  their own corpus bytes; rank order is identical to the certified llama.cpp capture `24f4594c…` in
+  every cell, `tools/certify_reference.py verify` RC=0.
 - **1–16 concurrent streams, correct under concurrency** — the forward is serialized, so concurrent
   requests queue instead of corrupting each other: 486 of 486 requests clean and correctly ranked at
   connection caps 2–16.
-- **Long documents in one request** — a 40-document / 42,519-token rerank serves in 15.03 s (2,829.8
-  input tok/s, 2.66 documents per second) at the native 8,192-token ceiling, peak device memory 10.19
-  GiB, and the process is ready to serve 3.00 s after exec with a cold page cache.
+- **Long documents in one request** — a 40-document rerank serves at **2,965.6 tok/s** on `amd1`
+  (**2,736.4** on `amd2`), **+8.0 %** over the wave-4 baseline on the same box (amd2 **+7.6 %**),
+  rank-identical to the wave-4 reference, at the native 8,192-token ceiling.
 - **Self-contained kernels** — packed-document attention and five ported kernel launches
   (`RMSNorm`, `BatchedRMSNorm`, `BatchedResidualAdd`, `BatchedSwiGLUActivation`,
   `FloatToBfloat16`) are compiled into the extension, so the host is never asked for a symbol a
@@ -56,42 +67,59 @@ served-score digests behind every number are recorded with the method in
 `gufo serve rerank` vs `llama-server --rerank`: one `gfx1151` device, a 16-document corpus, the same
 client, one engine at a time on a quiet box, rank order gated before any throughput number was
 recorded. Each column names its own corpus and host in [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — the
-llama.cpp baseline and the `v0.1.0` column run on the post-scrub corpus `e2d50d47…`, while `v0.2.0`
-through `v0.4.0` run on the certified pre-scrub bytes `c220371c…`. Method, gates, and reproduction:
+llama.cpp baseline and the `v0.1.0` column run on the post-scrub corpus `e2d50d47…`, `v0.2.0`
+through `v0.4.0` run on the certified pre-scrub bytes `c220371c…`, and the `v0.5.0` column runs
+on `e2d50d47…` beside the llama.cpp baseline. Method, gates, and reproduction:
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
-| Streams | llama.cpp b13171 (bf16) | v0.1.0 | v0.2.0 | v0.3.0 | v0.4.0 | v0.4.0 vs llama (cross-corpus) |
-|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 1,102.5 | 2,177.4 | 2,663.8 | 2,680.4 | **2,674.9** | **2.43x** |
-| 2 | 1,110.2 | 2,116.5 | 2,679.6 | 2,692.7 | **2,704.1** | **2.44x** |
-| 4 | 1,098.8 | 1,845.1 | 2,766.2 | 2,802.6 | **2,805.2** | **2.55x** |
-| 8 | 1,099.0 | 1,500.1 | 2,805.1 | 2,841.3 | **2,842.4** | **2.59x** |
+| Streams | llama.cpp b13171 (bf16) | v0.1.0 | v0.2.0 | v0.3.0 | v0.4.0 | v0.5.0 | v0.5.0 vs llama |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1,102.5 | 2,177.4 | 2,663.8 | 2,680.4 | 2,674.9 | **7,612.1** | **6.90x** |
+| 2 | 1,110.2 | 2,116.5 | 2,679.6 | 2,692.7 | 2,704.1 | **7,666.0** | **6.91x** |
+| 4 | 1,098.8 | 1,845.1 | 2,766.2 | 2,802.6 | 2,805.2 | **8,228.5** | **7.49x** |
+| 8 | 1,099.0 | 1,500.1 | 2,805.1 | 2,841.3 | 2,842.4 | **8,623.2** | **7.85x** |
 
-The `v0.4.0` column is the shipping build: stock `v0.43.0`, corpus `c220371c…`, each
-cell the median of 6 samples across two sweeps, warmed plans, rank gate PASS in every cell. The
-`vs llama` column divides the two columns beside it and is labelled **cross-corpus**: llama.cpp is
-frozen on corpus `e2d50d47…` (1,612 tokens per request) while this grid runs `c220371c…` (1,641), and
-that 1.8 % larger token base tends to flatter the numerator, so read the ratio as indicative rather
-than as a same-payload measurement.
+The `v0.5.0` column was measured 2026-12-21 on `amd1` (`gfx1151`) over the in-tree
+corpus `e2d50d47…` — the same bytes the llama.cpp baseline ran, so the `vs llama` column is a
+same-payload ratio. Against the certified `v0.4.1` grid (2,674.9 / 2,704.1 / 2,805.2 / 2,842.4) the
+same cells are **2.85x / 2.84x / 2.93x / 3.03x**; that pairing is cross-corpus (`v0.4.1` ran
+`c220371c…`), so read it as indicative. Every cell is rank-gated first — `rank_order_identical` true,
+`top_k_agreement` 1.0 against `24f4594c…`, fast-path counter green — median of 2×2 samples, in-cell
+spread ≤ 0.35 %. The 40-document cell runs at 2,965.6 tok/s on `amd1` and 2,736.4 on `amd2`,
+rank-identical to the wave-4 reference. The `v0.4.0` column beside it is the certified shipping build:
+stock `v0.43.0`, corpus `c220371c…`, each cell the median of 6 samples across two sweeps, warmed plans,
+rank gate PASS in every cell.
 
 llama.cpp holds one flat rate at every slot count — its slots queue rather than parallelize. This
-extension does the opposite: it gets faster as streams rise, because documents pack into one forward and
-the attention sweep now starts at each row's own window, so K/V traffic scales with the real work, not
-with the pack. The v0.1.0 column falls across concurrency; the v0.2.0, v0.3.0 and v0.4.0 columns rise. The
+extension does the opposite: it gets faster as streams rise, because documents pack into one forward,
+each document's shared head is hoisted out of the pack, and the attention sweep starts at each row's
+own window, so K/V traffic scales with the real work, not with the pack. The v0.1.0 column falls across
+concurrency; the columns from v0.2.0 onward rise. The
 v0.2.0 gain over v0.1.0 was measured 2026-12-14 on the same stock core, plan cache and client against the
 un-swept build of identical bytes (baseline `c537cbf456eea071…`): +4.9 % at one stream up to
-**+49.2 % at eight**. FP32 golden parity
-certified on the shipping `v0.4.0` binary over the goldens' own corpus bytes — both bands PASS, 0
-flips, Spearman 1.0, served scores byte-identical to `53b2cc93…`, which is what a faithful port looks
-like.
+**+49.2 % at eight**. FP32 golden parity on the `v0.5.0` build over the goldens' own corpus bytes:
+mean absolute margin delta **0.0077**, p99 **0.0235**, **0** flips, Spearman **1.0** — accuracy holds
+while the pack shrinks.
 
 All columns assume a **warmed hipBLASLt plan cache** (`plan_cache status=loaded`, plans replayed from the
-shipped database). The same `v0.3.0` binary measured cold — `plan_cache status=not_found`, plans resolved
+database — the shipped one for the certified columns, the box's warmed copy for the `v0.5.0`
+column). The same `v0.3.0` binary measured cold — `plan_cache status=not_found`, plans resolved
 by heuristic — came in at 2,457.5 / 2,454.9 / 2,533.6 / 2,549.2, 8–10 % below the warmed grid; every
 published column here uses warmed plans.
 
 ### Where the speed comes from
 
+- **Shared-prefix dedup, always on** — every framed document in a request shares the template head; a
+  pack hoists that span once and packs suffix rows behind it, executing `T − (P−1)·S` rows instead of
+  `T`. RoPE origins subtract the hoist span so each suffix continues its own document's position stream,
+  answer rows scatter back through the hoist offset, and the union visibility mask
+  `[0, head) ∪ [window, row)` gives every row exactly the keys it saw un-hoisted. A pack with no shared
+  span of at least 32 rows simply runs the single-window form. The forward prints its hoist on the
+  telemetry line (`dedup pack rows=… shared=… segments=…` with `GUFO_DISPATCH_TELEMETRY=1`).
+- **Pitched weight upload** — the seven projection weights per layer upload at `k + 64` elements of
+  pitch through the pinned staging buffer, rows verbatim with the pad zeroed once, and both GEMM legs
+  (tuned `hipBLASLt` and the `hipBLAS` fallback) carry `lda = WeightPitch(k)`; embeddings, head rows,
+  norm gains and all activations stay contiguous.
 - **BF16 forward straight from safetensors** — no requantization step, no conversion tax.
 - **hipBLASLt tuned plan database** — GEMM plans tuned once, persisted, loaded at start-up; the
   database ships in [`plans/`](plans/README.md) and the served process confirms it at start-up:
@@ -165,7 +193,7 @@ cmake --build build --target gufo -j
 ```
 
 `./build/gufo extension list` and `./build/gufo diagnose --section extensions` confirm the extension
-is compiled into `./build/gufo`. The extension is version `0.4.0`. A source build against a stock
+is compiled into `./build/gufo`. The extension is version `0.5.0`. A source build against a stock
 checkout is the install route: there is no prebuilt artifact to download and no registry entry.
 The build needs a hipcc-capable ROCm toolchain, CMake and Ninja; allow roughly 30 minutes for the
 cold full-host build (32 cores, `-j`). Serving requires checkpoint weights first:

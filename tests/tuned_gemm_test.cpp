@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "src/hip/tuned_gemm.hpp"
+#include "src/hip/weight_pitch.hpp"
 
 namespace reranker = gufo::qwen3_reranker;
 
@@ -135,7 +136,7 @@ int main() {
     return Skip("device memcpy failed");
   }
 
-  Check(gemm.Run(device.a, device.x, device.y, batch, m, k),
+  Check(gemm.Run(device.a, device.x, device.y, batch, m, k, k),
         "an admitted shape (batch 2, m 1024, k 1024) must take the route");
   Check(hipDeviceSynchronize() == hipSuccess, "sync after the route dispatch");
   std::vector<float> host_y(batch * m, 0.0F);
@@ -168,7 +169,7 @@ int main() {
                   host_x2.size() * sizeof(hip_bfloat16),
                   hipMemcpyHostToDevice) == hipSuccess,
         "upload the replay batch");
-  Check(gemm.Run(device.a, wide.x, wide.y, batch2, m, k),
+  Check(gemm.Run(device.a, wide.x, wide.y, batch2, m, k, k),
         "a new batch length on a known (m, k) must take the route");
   Check(hipDeviceSynchronize() == hipSuccess, "sync after the replay dispatch");
   counters = gemm.counters();
@@ -179,7 +180,7 @@ int main() {
   Check(counters.cache_hits == 0, "a memo replay is not a plan cache hit");
 
   // Back to the first batch length: the installed plan serves it.
-  Check(gemm.Run(device.a, device.x, device.y, batch, m, k),
+  Check(gemm.Run(device.a, device.x, device.y, batch, m, k, k),
         "the installed plan must serve the first batch length");
   counters = gemm.counters();
   Check(counters.cache_hits == 1, "the second same-shape dispatch hits the plan");
@@ -198,12 +199,12 @@ int main() {
                   host_a2.size() * sizeof(hip_bfloat16),
                   hipMemcpyHostToDevice) == hipSuccess,
         "upload the second shape weights");
-  Check(gemm.Run(second.a, device.x, second.y, batch, m2, k),
+  Check(gemm.Run(second.a, device.x, second.y, batch, m2, k, k),
         "the second admitted shape must take the route");
   counters = gemm.counters();
   Check(counters.heuristic_resolutions == 2,
         "a second (m, k) earns exactly one more heuristic search");
-  Check(gemm.Run(second.a, wide.x, wide.y, batch2, m2, k),
+  Check(gemm.Run(second.a, wide.x, wide.y, batch2, m2, k, k),
         "the second shape must replay its memo at a new batch length");
   counters = gemm.counters();
   Check(counters.heuristic_resolutions == 2, "the second shape replays, never re-searches");
@@ -212,9 +213,9 @@ int main() {
   // Below the arena boundary the route refuses and touches no counter: batch
   // 1 (a single-document pack), then a narrow m, then a narrow k.
   const auto before_refusals = gemm.counters();
-  Check(!gemm.Run(device.a, device.x, device.y, 1, m, k),
+  Check(!gemm.Run(device.a, device.x, device.y, 1, m, k, k),
         "batch 1 must stay on hipBLAS");
-  Check(!gemm.Run(device.a, device.x, device.y, batch, 512, k),
+  Check(!gemm.Run(device.a, device.x, device.y, batch, 512, k, k),
         "m below 1024 must stay on hipBLAS");
   Check(!gemm.Run(device.a, device.x, device.y, batch, m, 512),
         "k below 1024 must stay on hipBLAS");
@@ -228,11 +229,11 @@ int main() {
 
   // Null operands are refused, not launched: the stock fall-through keeps
   // its existing null-operand behavior untouched.
-  Check(!gemm.Run(nullptr, device.x, device.y, batch, m, k),
+  Check(!gemm.Run(nullptr, device.x, device.y, batch, m, k, k),
         "a null weight operand must be refused");
-  Check(!gemm.Run(device.a, nullptr, device.y, batch, m, k),
+  Check(!gemm.Run(device.a, nullptr, device.y, batch, m, k, k),
         "a null activation operand must be refused");
-  Check(!gemm.Run(device.a, device.x, nullptr, batch, m, k),
+  Check(!gemm.Run(device.a, device.x, nullptr, batch, m, k, k),
         "a null output operand must be refused");
   Check(gemm.counters().dispatches == after_refusals.dispatches,
         "null operands must not dispatch");
@@ -267,7 +268,7 @@ int main() {
                         hipMemcpyHostToDevice) == hipSuccess,
           "upload the recorded-shape operands");
     reranker::TunedProjectionGemm db_gemm;
-    Check(db_gemm.Run(recorded.a, recorded.x, recorded.y, db_batch, db_m, db_k),
+    Check(db_gemm.Run(recorded.a, recorded.x, recorded.y, db_batch, db_m, db_k, db_k),
           "a shape the database covers must take the route");
     auto dc = db_gemm.counters();
     Check(dc.heuristic_resolutions == 0,
@@ -277,14 +278,14 @@ int main() {
     Check(dc.shape_reuses == 0,
           "a record replay is not an in-process memo reuse");
     Check(
-        db_gemm.Run(recorded.a, recorded.x, recorded.y, wide_batch, db_m, db_k),
+        db_gemm.Run(recorded.a, recorded.x, recorded.y, wide_batch, db_m, db_k, db_k),
         "the next rung of the recorded batch ladder must take the route");
     dc = db_gemm.counters();
     Check(dc.database_replays == 2 && dc.heuristic_resolutions == 0,
           "the second batch replays the same record, still no search");
     // A shape the five-record shape set does not carry: heuristic, and the
     // record count stays where it was.
-    Check(db_gemm.Run(recorded.a, recorded.x, recorded.y, db_batch, 2048, db_k),
+    Check(db_gemm.Run(recorded.a, recorded.x, recorded.y, db_batch, 2048, db_k, db_k),
           "an uncovered shape must still take the route");
     dc = db_gemm.counters();
     Check(dc.heuristic_resolutions == 1 && dc.database_replays == 2,
@@ -312,13 +313,71 @@ int main() {
     setenv("GUFO_HIPBLASLT_PLAN_CACHE", corrupt_path.c_str(), 1);
     reranker::TunedProjectionGemm bogus_gemm;
     Check(bogus_gemm.Run(recorded.a, recorded.x, recorded.y, db_batch, db_m,
-                         db_k),
+                         db_k, db_k),
           "a refused record must not break the route");
     const auto bc = bogus_gemm.counters();
     Check(bc.database_replays == 0 && bc.heuristic_resolutions == 1,
           "an unresolvable record falls through to the heuristic");
     unsetenv("GUFO_HIPBLASLT_PLAN_CACHE");
     recorded.Free();
+  }
+
+  // ---- Pitched A (this arm): the layout-only claim. The same operand bytes
+  // laid out at row pitch WeightPitch(k) with zeroed padding must return
+  // bit-identical numbers to the contiguous run. Each layout gets its own
+  // route instance: the plan cache keys (batch, m, k) and one process runs
+  // one upload policy, exactly as production does. lda changes addressing
+  // only; if the library selects a different kernel for the pitched
+  // alignment class, this is where the drift first shows.
+  {
+    const std::size_t ld = reranker::WeightPitch(k);
+    Check(ld == k + 64, "the weight pitch adds 64 elements");
+    Check((ld * 2U) % 16U == 0U,
+          "a pitched row keeps the 16-byte vectorized-load class");
+    std::vector<hip_bfloat16> pitched_a(ld * m, static_cast<hip_bfloat16>(0.0F));
+    for (std::size_t row = 0; row < m; ++row) {
+      for (std::size_t col = 0; col < k; ++col) {
+        pitched_a[row * ld + col] = host_a[row * k + col];
+      }
+    }
+    Device pitched;
+    if (!pitched.Allocate(pitched_a.size() * sizeof(hip_bfloat16),
+                          host_x.size() * sizeof(hip_bfloat16),
+                          batch * m * sizeof(float))) {
+      pitched.Free();
+      return Skip("no usable HIP device for the pitched run");
+    }
+    if (hipMemcpy(pitched.a, pitched_a.data(),
+                  pitched_a.size() * sizeof(hip_bfloat16),
+                  hipMemcpyHostToDevice) != hipSuccess ||
+        hipMemcpy(pitched.x, host_x.data(),
+                  host_x.size() * sizeof(hip_bfloat16),
+                  hipMemcpyHostToDevice) != hipSuccess) {
+      pitched.Free();
+      return Skip("device memcpy failed for the pitched run");
+    }
+    std::vector<float> contiguous_y(batch * m, 0.0F);
+    std::vector<float> pitched_y(batch * m, -1.0F);
+    reranker::TunedProjectionGemm pitched_gemm;
+    Check(gemm.Run(device.a, device.x, device.y, batch, m, k, k),
+          "the contiguous layout must take the route");
+    Check(pitched_gemm.Run(pitched.a, pitched.x, pitched.y, batch, m, k, ld),
+          "the pitched layout must take the route");
+    Check(hipDeviceSynchronize() == hipSuccess,
+          "sync after the pitched dispatches");
+    if (hipMemcpy(contiguous_y.data(), device.y,
+                  contiguous_y.size() * sizeof(float),
+                  hipMemcpyDeviceToHost) != hipSuccess ||
+        hipMemcpy(pitched_y.data(), pitched.y,
+                  pitched_y.size() * sizeof(float),
+                  hipMemcpyDeviceToHost) != hipSuccess) {
+      pitched.Free();
+      return Skip("device readback failed for the pitched run");
+    }
+    Check(std::memcmp(contiguous_y.data(), pitched_y.data(),
+                      contiguous_y.size() * sizeof(float)) == 0,
+          "pitched A must be layout-only: bit-identical output at lda = k + 64");
+    pitched.Free();
   }
 
   device.Free();

@@ -149,6 +149,34 @@ inline constexpr std::array<AcceleratedAttentionShape, 2>
                                      params.head_dim);
 }
 
+
+// The attention mask as one predicate shared by the host tests and both
+// attention kernels: a key is visible when it is inside the context and the
+// causal bound, and lies either in this row's shared-prefix interval
+// `[prefix_begin, prefix_end)` or its own window `[row_begin, q]`. A pack
+// hoists one head per query group, so the interval starts wherever that
+// group's head sits; `prefix_begin == 0, prefix_end == 0` is the shipped
+// single-window mask, so the dedup-off path is this exact expression
+// evaluated with zero, not a second code path.
+[[nodiscard]] GUFO_QWEN3_RERANKER_HIP_HOST_DEVICE constexpr bool
+AttentionKeyVisible(std::uint32_t key_position, std::uint32_t absolute_query,
+                    std::uint32_t context_end, std::uint32_t row_begin,
+                    std::uint32_t prefix_begin, std::uint32_t prefix_end) noexcept {
+  return key_position < context_end && key_position <= absolute_query &&
+         (key_position >= row_begin ||
+          (key_position >= prefix_begin && key_position < prefix_end));
+}
+
+// The single-head interval `[0, prefix_end)`, the shape every pack held
+// before per-group heads existed and the shape the host parity grids pin.
+[[nodiscard]] GUFO_QWEN3_RERANKER_HIP_HOST_DEVICE constexpr bool
+AttentionKeyVisible(std::uint32_t key_position, std::uint32_t absolute_query,
+                    std::uint32_t context_end, std::uint32_t row_begin,
+                    std::uint32_t prefix_end) noexcept {
+  return AttentionKeyVisible(key_position, absolute_query, context_end,
+                             row_begin, 0U, prefix_end);
+}
+
 }  // namespace gufo::qwen3_reranker::hip
 
 #undef GUFO_QWEN3_RERANKER_HIP_HOST_DEVICE

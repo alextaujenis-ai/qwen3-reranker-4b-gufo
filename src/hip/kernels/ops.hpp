@@ -43,7 +43,10 @@ void LaunchBatchedFusedQKNormRoPEKvWrite(
     std::uint32_t max_context, std::uint32_t num_heads,
     std::uint32_t num_kv_heads, std::uint32_t head_dim,
     std::uint32_t rotary_dim, float rope_theta, float eps,
-    const std::uint32_t* row_key_begin, hipStream_t stream = nullptr);
+    const std::uint32_t* row_key_begin,
+    const std::uint32_t* row_prefix_end = nullptr,
+    const std::uint32_t* row_prefix_begin = nullptr,
+    hipStream_t stream = nullptr);
 
 /// attention_wmma.hip - matrix-core masked prefill over the FP16 KV cache the
 /// fused kernel above already wrote. False = unsupported geometry or shape, so
@@ -54,7 +57,10 @@ void LaunchBatchedFusedQKNormRoPEKvWrite(
     std::uint32_t start_pos, std::size_t batch_size,
     std::uint32_t max_context, std::uint32_t num_heads,
     std::uint32_t num_kv_heads, std::uint32_t head_dim,
-    const std::uint32_t* row_key_begin, hipStream_t stream = nullptr);
+    const std::uint32_t* row_key_begin,
+    const std::uint32_t* row_prefix_end = nullptr,
+    const std::uint32_t* row_prefix_begin = nullptr,
+    hipStream_t stream = nullptr);
 
 /// Cumulative WMMA attention launches by this extension's kernels. Both routes
 /// answer a forward within the same tolerance, so a caller that has to prove the
@@ -73,7 +79,9 @@ void LaunchBatchedAttention(
     std::uint32_t max_context, std::uint32_t num_heads,
     std::uint32_t num_kv_heads, std::uint32_t head_dim,
     const std::uint32_t* row_key_begin, std::size_t max_score_window,
-    bool skip_kv_write, hipStream_t stream = nullptr);
+    bool skip_kv_write, const std::uint32_t* row_prefix_end = nullptr,
+    const std::uint32_t* row_prefix_begin = nullptr,
+    hipStream_t stream = nullptr);
 
 // --- Ported kernel launches: five TUs compiled into this extension ----------
 //

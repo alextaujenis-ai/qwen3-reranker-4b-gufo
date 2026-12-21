@@ -187,7 +187,9 @@ __launch_bounds__(kWmmaThreads,
                              float* __restrict__ lse_out,
                              std::uint32_t key_begin,
                              std::uint32_t first_query,
-                             const std::uint32_t* __restrict__ row_key_begin) {
+                             const std::uint32_t* __restrict__ row_key_begin,
+                             const std::uint32_t* __restrict__ row_prefix_end,
+                             const std::uint32_t* __restrict__ row_prefix_begin) {
   constexpr std::uint32_t kHeadDim = Shape::kHeadDim;
   constexpr std::uint32_t kGqa = Shape::kGqa;
   constexpr std::uint32_t kAttnWidth = Shape::kAttnWidth;
@@ -293,24 +295,60 @@ __launch_bounds__(kWmmaThreads,
   const std::uint32_t max_visible =
       min(context_end, start_pos + query_start + kQueryRows);
 
-  // A packed batch's `row_key_begin` is non-decreasing by construction, so no
-  // row of this block sees a key earlier than its first row's window. Start the
-  // sweep at that window rounded down to a whole key tile: every tile left
-  // behind is one the mask below zeroes for all rows of the block, and an
-  // all-masked tile leaves the running max, the running sum and the accumulators
-  // at zero, so skipping it is numerically identical. The rounding down is what
-  // keeps the partial tile that straddles the window in the sweep.
-  std::uint32_t sweep_start = key_begin;
+  // Two-phase sweep under dedup: the block's own tiles [F, max_visible) first,
+  // then the shared head tiles of the block's interval union. F is the block's
+  // window floor (`row_key_begin` is non-decreasing, so no row starts earlier
+  // than its first row's window, rounded down to keep the straddling tile).
+  // A pack hoists one head per query group, so the block's shared span is the
+  // union over its rows: tiles from floor16(min prefix_begin) up to
+  // min(ceil16(max prefix_end), F), clipped at F so the phases cannot overlap
+  // and double-count a visible key. Keys outside every row's interval inside a
+  // swept tile are killed by the per-row mask, and a fully-masked tile is an
+  // exact no-op on the online-softmax state (part_max = -inf leaves running_max
+  // and the rescale at exp(0) = 1, part_sum adds exact 0.0), so sweeping the
+  // union and skipping the gaps changes nothing but the order the live tiles
+  // are visited in. Without the prefix arrays shared_tiles is 0 and tile_start
+  // reproduces the baseline ascending sweep term for term.
+  std::uint32_t own_floor = key_begin;
   if (row_key_begin != nullptr && query_start < batch_size) {
-    const std::uint32_t window_floor =
-        row_key_begin[query_start] & ~(kKeys - 1u);
-    if (window_floor > sweep_start) {
-      sweep_start = window_floor;
+    own_floor = row_key_begin[query_start] & ~(kKeys - 1u);
+  }
+  std::uint32_t shared_floor = 0u;
+  std::uint32_t shared_tiles = 0u;
+  if (row_prefix_end != nullptr && query_start < batch_size) {
+    std::uint32_t union_lo = 0xFFFFFFFFu;
+    std::uint32_t union_hi = 0u;
+    const std::uint32_t block_stop =
+        min(query_start + kQueryRows, static_cast<std::uint32_t>(batch_size));
+    for (std::uint32_t q = query_start; q < block_stop; ++q) {
+      const std::uint32_t end = row_prefix_end[q];
+      if (end == 0u) {
+        continue;  // a row with no interval contributes nothing
+      }
+      const std::uint32_t begin =
+          row_prefix_begin != nullptr ? row_prefix_begin[q] : 0u;
+      union_lo = min(union_lo, begin);
+      union_hi = max(union_hi, end);
+    }
+    if (union_hi > 0u) {
+      shared_floor = union_lo & ~(kKeys - 1u);
+      const std::uint32_t union_hi_clip =
+          min((union_hi + (kKeys - 1u)) & ~(kKeys - 1u), own_floor);
+      shared_tiles = union_hi_clip > shared_floor
+                         ? (union_hi_clip - shared_floor) / kKeys
+                         : 0u;
     }
   }
-  if (sweep_start > max_visible) {
-    sweep_start = max_visible;
-  }
+  own_floor = min(own_floor, max_visible);
+  const std::uint32_t own_tiles =
+      (max_visible > own_floor)
+          ? (max_visible - own_floor + kKeys - 1u) / kKeys
+          : 0u;
+  const std::uint32_t sweep_tiles = own_tiles + shared_tiles;
+  const auto tile_start = [&](std::uint32_t t) {
+    return t < own_tiles ? own_floor + t * kKeys
+                         : shared_floor + (t - own_tiles) * kKeys;
+  };
 
   // One key per lane for V, a 16-dim slice per thread. This costs a strided
   // global read but makes the transpose's LDS writes conflict-free, which is
@@ -379,11 +417,13 @@ __launch_bounds__(kWmmaThreads,
   ValueFragment v_cur[kValueFragments];
   uint4 k_pre[kKRegs] = {};
   ValueFragment v_pre[kValueFragments] = {};
-  load_k(sweep_start, k_cur);
-  load_v(sweep_start, v_cur);
+  if (sweep_tiles > 0u) {
+    load_k(tile_start(0u), k_cur);
+    load_v(tile_start(0u), v_cur);
+  }
 
-  for (std::uint32_t key_start = sweep_start; key_start < max_visible;
-       key_start += kKeys) {
+  for (std::uint32_t t = 0; t < sweep_tiles; ++t) {
+    const std::uint32_t key_start = tile_start(t);
     // --- stage K from the registers the previous iteration prefetched
     __syncthreads();
 #pragma unroll
@@ -396,9 +436,12 @@ __launch_bounds__(kWmmaThreads,
     }
     __syncthreads();
 
-    // --- prefetch the next key tile. Everything below covers its latency.
-    const std::uint32_t next_start = key_start + kKeys;
-    if (next_start < max_visible) {
+    // --- prefetch the next tile in the plan. Everything below covers its
+    // latency. tile_start(t + 1) resolves to the first tile of the next phase
+    // at the boundary, never to a skipped gap tile.
+    const bool has_next = (t + 1u) < sweep_tiles;
+    const std::uint32_t next_start = tile_start(t + 1u);
+    if (has_next) {
       load_k(next_start, k_pre);
       if constexpr (!kHeadMajor)
         load_v(next_start, v_pre);
@@ -442,16 +485,24 @@ __launch_bounds__(kWmmaThreads,
           local_query < batch_size && row_key_begin != nullptr
               ? row_key_begin[local_query]
               : 0U;
+      const std::uint32_t prefix_end =
+          local_query < batch_size && row_prefix_end != nullptr
+              ? row_prefix_end[local_query]
+              : 0U;
+      const std::uint32_t prefix_begin =
+          local_query < batch_size && row_prefix_begin != nullptr
+              ? row_prefix_begin[local_query]
+              : 0U;
       float part_max = -INFINITY;
       float vals[kPerLane];
 #pragma unroll
       for (std::uint32_t m = 0; m < kPerLane; ++m) {
         const std::uint32_t col = (seg * kPerLane) + m;
         const std::uint32_t key_position = key_start + col;
-        const bool valid = local_query < batch_size &&
-                           key_position >= row_begin &&
-                           key_position <= absolute_query &&
-                           key_position < context_end;
+        const bool valid =
+            local_query < batch_size &&
+            AttentionKeyVisible(key_position, absolute_query, context_end,
+                                row_begin, prefix_begin, prefix_end);
         const std::uint32_t tile = ((col / 16) * kRowBlocks) + rb;
         vals[m] = valid ? (s_lds[0][tile][row][col % 16] +
                            s_lds[1][tile][row][col % 16])
@@ -620,7 +671,7 @@ __launch_bounds__(kWmmaThreads,
       // Packed V is already in WMMA order. Load it after the current PV work;
       // the next QK/softmax hides its latency without retaining a second set
       // of fragments across the causal-tail calculation.
-      if (next_start < max_visible)
+      if (has_next)
         load_v(next_start, v_cur);
     } else {
 #pragma unroll
@@ -698,6 +749,8 @@ struct WmmaLaunchArgs {
   std::uint32_t max_context;
   AcceleratedAttentionShape shape;
   const std::uint32_t* row_key_begin;
+  const std::uint32_t* row_prefix_end;
+  const std::uint32_t* row_prefix_begin;
   hipStream_t stream;
 };
 
@@ -737,7 +790,8 @@ template <AcceleratedAttentionShape kShape>
       <<<grid, block_size, 0, args.stream>>>(
           args.q, /*gate=*/nullptr, layer_k, layer_v, args.out_context,
           args.start_pos, args.batch_size, /*lse_out=*/nullptr, /*key_begin=*/0U,
-          /*first_query=*/0U, args.row_key_begin);
+          /*first_query=*/0U, args.row_key_begin, args.row_prefix_end,
+          args.row_prefix_begin);
   return true;
 }
 
@@ -756,7 +810,9 @@ bool LaunchQwenWmmaAttention(
     float* out_context, std::uint32_t layer_idx, std::uint32_t start_pos,
     std::size_t batch_size, std::uint32_t max_context, std::uint32_t num_heads,
     std::uint32_t num_kv_heads, std::uint32_t head_dim,
-    const std::uint32_t* row_key_begin, hipStream_t stream) {
+    const std::uint32_t* row_key_begin,
+    const std::uint32_t* row_prefix_end,
+    const std::uint32_t* row_prefix_begin, hipStream_t stream) {
   const AttentionSupportParams support_params{
       .batch_size = batch_size,
       .start_pos = start_pos,
@@ -785,6 +841,8 @@ bool LaunchQwenWmmaAttention(
       .shape =
           AcceleratedAttentionShape{num_heads, num_kv_heads, head_dim},
       .row_key_begin = row_key_begin,
+      .row_prefix_end = row_prefix_end,
+      .row_prefix_begin = row_prefix_begin,
       .stream = stream,
   };
   return LaunchWmmaTable(

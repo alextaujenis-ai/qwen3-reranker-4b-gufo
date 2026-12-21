@@ -41,6 +41,10 @@ int main() {
     Check(packs[0].documents == std::vector<std::size_t>({0, 1, 2, 3}),
           "pack lost the request ordering");
     Check(packs[0].max_window == 200, "max_window is not the longest document");
+    Check(packs[0].shared_prefix == 0,
+          "a planned pack claims a shared prefix it did not hoist");
+    Check(packs[0].row_prefix_end.empty(),
+          "planning emitted prefix ends; all-zero means today's single window");
   }
 
   // Every row's first visible key is its own document's first row.
@@ -276,6 +280,52 @@ int main() {
               "a merged document's window is not the window it gets alone");
       }
     }
+  }
+
+  // The forward token image: the exact host buffer one hipMemcpy uploads to
+  // scratch_.tokens. The invariant is `rows` entries, zero-padded - a short
+  // image makes the upload read past the vector and the embedding lookup
+  // faults on garbage token ids (the wave-4 aperture violation).
+  {
+    const std::vector<std::vector<std::uint32_t>> docs{{1, 2, 3}, {4, 5}};
+    const std::vector<std::uint32_t> image =
+        pack::BuildForwardTokenImage(docs, {0, 1}, 0, 7);
+    Check(image == std::vector<std::uint32_t>({1, 2, 3, 4, 5, 0, 0}),
+          "a padded image is not the documents concatenated then zero-padded to rows");
+  }
+
+  // An exact-fit pack pads nothing: the image is the plain concatenation.
+  {
+    const std::vector<std::vector<std::uint32_t>> docs{{1, 2, 3}, {4, 5}};
+    const std::vector<std::uint32_t> image =
+        pack::BuildForwardTokenImage(docs, {0, 1}, 0, 5);
+    Check(image == std::vector<std::uint32_t>({1, 2, 3, 4, 5}),
+          "an exact-fit image is not the plain concatenation");
+  }
+
+  // A deduped pack carries the shared head once, then every document's suffix.
+  {
+    const std::vector<std::vector<std::uint32_t>> docs{{9, 1, 2}, {9, 3}};
+    const std::vector<std::uint32_t> image =
+        pack::BuildForwardTokenImage(docs, {0, 1}, 1, 5);
+    Check(image == std::vector<std::uint32_t>({9, 1, 2, 3, 0}),
+          "a deduped image is not head-once plus suffixes padded to rows");
+  }
+
+  // Assembled rows past the forward budget is a caller bug: throw, naming both.
+  {
+    const std::vector<std::vector<std::uint32_t>> docs{{1, 2, 3}};
+    bool threw = false;
+    try {
+      const std::vector<std::uint32_t> image =
+          pack::BuildForwardTokenImage(docs, {0}, 0, 2);
+      (void)image;
+    } catch (const std::invalid_argument& error) {
+      const std::string what = error.what();
+      threw = what.find("3") != std::string::npos &&
+              what.find("2") != std::string::npos;
+    }
+    Check(threw, "an over-budget token image did not throw naming both numbers");
   }
 
   std::cout << "ok rerank_pack_plan_test\n";

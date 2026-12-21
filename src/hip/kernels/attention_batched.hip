@@ -53,7 +53,9 @@ __global__ void BatchedAttentionKernel(
     hip_bfloat16* __restrict__ out_context_bf16, std::uint32_t layer_idx,
     std::uint32_t start_pos, std::size_t batch_size, std::uint32_t max_context,
     std::uint32_t num_heads, std::uint32_t num_kv_heads, std::uint32_t head_dim,
-    const std::uint32_t* __restrict__ row_key_begin) {
+    const std::uint32_t* __restrict__ row_key_begin,
+    const std::uint32_t* __restrict__ row_prefix_end,
+    const std::uint32_t* __restrict__ row_prefix_begin) {
   const std::uint32_t h = blockIdx.x;
   const std::uint32_t t = blockIdx.y;
   if (h >= num_heads || t >= batch_size) {
@@ -74,9 +76,22 @@ __global__ void BatchedAttentionKernel(
   // the row its document begins at, and the score row holds only the visible
   // keys, indexed from key_lo. Without the array the window is the whole
   // causal prefix, which is the unpacked behavior.
+  // Under dedup the row's keys are its query group's hoisted head
+  // `[prefix_begin, prefix_end)` then its own window `[key_lo, t]`, walked in
+  // that order; a zero-length interval leaves the shipped single-segment walk
+  // and grouping untouched.
+  const std::size_t prefix_begin =
+      row_prefix_begin != nullptr ? row_prefix_begin[t] : 0;
+  const std::size_t prefix_end =
+      row_prefix_end != nullptr ? row_prefix_end[t] : 0;
+  const std::size_t prefix_len = prefix_end - prefix_begin;
   const std::size_t key_lo = row_key_begin != nullptr ? row_key_begin[t] : 0;
-  const std::size_t seq_len =
-      static_cast<std::size_t>(start_pos) + t + 1 - key_lo;
+  const std::size_t seq_len = prefix_len +
+                              static_cast<std::size_t>(start_pos) + t + 1 -
+                              key_lo;
+  const auto key_at = [&](std::size_t p) {
+    return p < prefix_len ? prefix_begin + p : key_lo + (p - prefix_len);
+  };
   const float* q_h =
       q + (t * num_heads * head_dim) + (static_cast<std::size_t>(h) * head_dim);
 
@@ -88,7 +103,7 @@ __global__ void BatchedAttentionKernel(
     const std::size_t wave_id = tid >> 5U;
     const std::size_t waves_per_block = blockDim.x >> 5U;
     for (std::size_t p = wave_id; p < seq_len; p += waves_per_block) {
-      const std::size_t key = key_lo + p;
+      const std::size_t key = key_at(p);
       const std::size_t p_offset =
           (((static_cast<std::size_t>(layer_idx) * num_kv_heads + kv_h) *
                 max_context +
@@ -120,7 +135,7 @@ __global__ void BatchedAttentionKernel(
     }
   } else {
     for (std::size_t p = tid; p < seq_len; p += blockDim.x) {
-      const std::size_t key = key_lo + p;
+      const std::size_t key = key_at(p);
       const std::size_t p_offset =
           (((static_cast<std::size_t>(layer_idx) * num_kv_heads + kv_h) *
                 max_context +
@@ -190,7 +205,7 @@ __global__ void BatchedAttentionKernel(
   if (tid < head_dim) {
     float ctx = 0.0F;
     for (std::size_t p = 0; p < seq_len; ++p) {
-      const std::size_t key = key_lo + p;
+      const std::size_t key = key_at(p);
       const std::size_t p_offset =
           (((static_cast<std::size_t>(layer_idx) * num_kv_heads + kv_h) *
                 max_context +
@@ -238,6 +253,8 @@ void LaunchBatchedAttention(const float* q, [[maybe_unused]] const float* k,
                             std::uint32_t num_kv_heads, std::uint32_t head_dim,
                             const std::uint32_t* row_key_begin,
                             std::size_t max_score_window, bool skip_kv_write,
+                            const std::uint32_t* row_prefix_end,
+                            const std::uint32_t* row_prefix_begin,
                             hipStream_t stream) {
   // The kernel accumulates the context in FP32, so the FP32 output is required.
   if (out_context == nullptr)
@@ -265,7 +282,7 @@ void LaunchBatchedAttention(const float* q, [[maybe_unused]] const float* k,
   // The online fallback reads each query's whole causal prefix, so it cannot
   // honour a packed batch's per-document key window: it would attend across a
   // document boundary and return plausible scores for the wrong text.
-  if (online && row_key_begin != nullptr)
+  if (online && (row_key_begin != nullptr || row_prefix_end != nullptr))
     throw std::invalid_argument(
         "a document-packed batch longer than the " +
         std::to_string(kBatchedAttentionLdsScoreLimit) +
@@ -300,7 +317,7 @@ void LaunchBatchedAttention(const float* q, [[maybe_unused]] const float* k,
       q, nullptr, nullptr, nullptr, static_cast<const __half*>(k_cache_f16),
       static_cast<const __half*>(v_cache_f16), out_context, nullptr,
       layer_idx, start_pos, batch_size, max_context, num_heads, num_kv_heads,
-      head_dim, row_key_begin);
+      head_dim, row_key_begin, row_prefix_end, row_prefix_begin);
 }
 
 }  // namespace gufo::qwen3_reranker::hip

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "name": "qwen3_reranker_4b",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "api_version": ">= 0.3.111",
   "entry": "qwen3_reranker_4b_register",
   "registration_target": "gufo_qwen3_reranker_4b",
@@ -120,6 +120,12 @@
       "role": "test"
     },
     "qwen3_reranker_4b_pack_plan_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "qwen3_reranker_4b_dedup_test": {
       "requires": [
         "testing"
       ],
@@ -251,6 +257,11 @@
     {
       "target": "qwen3_reranker_4b_pack_plan_test",
       "ctest": "qwen3_reranker_4b_pack_plan_test",
+      "check_pr": true
+    },
+    {
+      "target": "qwen3_reranker_4b_dedup_test",
+      "ctest": "qwen3_reranker_4b_dedup_test",
       "check_pr": true
     },
     {

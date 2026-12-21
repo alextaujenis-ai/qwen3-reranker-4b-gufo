@@ -315,6 +315,85 @@ Two things a reader should take from the cell:
   8,423,559,168 → in-flight 10,932,264,960) and is corroboration only; the published figure comes from
   hipMemGetInfo.
 
+### The v0.5.0 grid — shared-prefix dedup and pitched weights, 2026-12-21
+
+Every number in this section was measured on `gfx1151` on 2026-12-21 at `8c5fea4`, gated against the
+certified rank anchor `24f4594c…`.
+
+Two mechanisms ship together in this build:
+
+- **Shared-prefix dedup, always on** — every scored sequence is
+  `[system prefix][<Instruct>/<Query>/<Document> head][body][tail]`, so within a request all documents
+  share their head; a pack hoists the shared span (floor: 32 rows) once and packs suffix rows behind it,
+  executing `T − (P−1)·S` rows instead of `T` — up to ~3x fewer rows on short-document ranking. RoPE
+  origins subtract the hoist span so suffixes continue their own document's position stream, answer rows
+  scatter back through `slot × shared`, and the union visibility mask
+  `[0, head) ∪ [window, row)` gives every row exactly the keys it saw un-hoisted. The contract is
+  rank-exactness, not bit-equality: the WMMA sweep visits the same visible tile set in a new order, and
+  FP addition is not associative, so logits can move in the last ULPs. Every cell measured holds the
+  contract at **0 rank flips**.
+- **Weight pitch (`k + 64`)** — the seven projection weights per layer upload at `k + 64` elements of
+  pitch through the pinned staging buffer, rows verbatim with the pad zeroed once, and both GEMM legs —
+  the tuned `hipBLASLt` route and the `hipBLAS` fallback — carry `lda = WeightPitch(k)`; embeddings,
+  head rows, norm gains and all activations stay contiguous. Rows move whole and padding sits strictly
+  outside the row width, so the same selected kernel produces bit-identical output; kernel selection is
+  instrumented per shape.
+
+Grid, `amd1` (`gfx1151`), corpus `bench/rerank_corpus.json` (`e2d50d47…`, 1,612 `usage.total_tokens`
+per request), `REPS=2 REPEATS=2`, median of 2×2 samples, rank gate against the certified llama.cpp
+capture `24f4594c…`:
+
+| Cell | Streams | median tok/s | min–max | spread | Gates | vs v0.4.1 certified | vs llama b13171 |
+|---:|---:|---:|---:|---:|---|---:|---:|
+| R1x | 1 | **7,612.1** | 7,598.8 – 7,625.4 | 0.35 % | PASS | **2.85x** (2,674.9) | **6.90x** (1,102.5) |
+| R2x | 2 | **7,666.0** | 7,656.6 – 7,675.3 | 0.24 % | PASS | **2.84x** (2,704.1) | **6.91x** (1,110.2) |
+| R4x | 4 | **8,228.5** | 8,226.5 – 8,230.5 | 0.05 % | PASS | **2.93x** (2,805.2) | **7.49x** (1,098.8) |
+| R8x | 8 | **8,623.2** | 8,619.8 – 8,626.6 | 0.08 % | PASS | **3.03x** (2,842.4) | **7.85x** (1,099.0) |
+
+Gates are `rank_order_identical` true and `top_k_agreement` 1.0 in every cell, with the fast-path
+counter green (dispatches 1,512 → 11,592, cache hits ~99.7 %). The `vs llama` column divides the
+llama.cpp column of the section table above — **same corpus** `e2d50d47…`, so those ratios are
+same-payload. The `vs v0.4.1` column compares against the certified `v0.4.1` grid, which ran corpus
+`c220371c…`, so that pairing is **cross-corpus** and indicative.
+
+Long-document cells, corpus `40doc.json` (`60e11e64…`), rank gate against the wave-4 reference
+`fcfd164e…`:
+
+| Cell | Box | median tok/s | min–max | spread | Rank gate | vs wave-4 BASE |
+|---:|---|---:|---:|---:|---|---:|
+| C40 | amd1 | **2,965.6** | 2,962.2 – 2,969.1 | 0.23 % | identical, top_k [1.0, 1.0] | **+8.0 %** (BASE 2,744.8) |
+| C40 | amd2 | **2,736.4** | 2,734.9 – 2,737.9 | 0.11 % | identical, top_k [1.0, 1.0] | **+7.6 %** (BASE 2,543.2) |
+
+The arm behaves identically on both boxes: C16 `amd2` 7,448.5 vs `amd1` 7,612.1 = 97.9 %, C40 2,736.4
+vs 2,965.6 = 92.3 % — matching the boxes' own wave-4 BASE gap (92.7 %). The 40-document pack is where
+dedup pays most visibly: a coalesced two-query pack printed
+`dedup pack rows=4710 shared=61 groups=1 segments=17` in the serve log of the same dedup code — 16
+documents from two different queries in one forward, 915 rows hoisted out of 5,625.
+
+FP32 golden parity on this build (`amd2`, goldens `4aa333ac…` over their own corpus bytes `c220371c…`,
+`frame margin_chat_frame`, gap rule 0.15):
+
+| Band | Docs in band | Mean abs delta | p99 | Max | Gap-rule flips | Spearman | Top-1 equal | Verdict |
+|---:|---:|---:|---:|---:|---:|---:|---|---|
+| 7.0 — decision zone | 6 | **0.0077** | **0.0235** | 0.0235 | **0** | **1.0** | yes | **PASS** |
+
+`tools/certify_reference.py verify` against the in-tree reference: RC=0, `reference_sha256 24f4594c…`
+— a byte-exact match to the certified rank anchor of record.
+
+- **Binary** — stock Gufo `v0.43.0` relinked with `-DGUFO_EXTENSION_DIRS=<exp/v050>`, sha256
+  `5f32c0b80f80…`; the same sources built on both boxes (`runner.cpp a95d0a01…`,
+  `weight_pitch.hpp ee003718…` byte-identical), 0 warnings on touched files.
+- **Harness** — `tools/rerank_stream_bench.py` `b661d3f349579baf`, one excluded warmup per cell,
+  connection cap matched to the stream count, medians quoted.
+- **Warmed plan cache** — `/tmp/amd1-plans.bin` on `amd1`, `/tmp/g2-plans.bin` on `amd2`; plan
+  counters live in every cell. These columns run on the boxes' warmed plan copies, not the shipped plan
+  database — the same stance the dedup-only anchors used.
+- **Quiet box** — bracketed `pgrep llama[-]server` = 0 and a GTT probe bracket every cell;
+  GTT ~8.7–9.2 GB reranker-resident during cells, back to the idle 18,661,376 B at teardown.
+- **Dedup-only reference points** (same lineage, measured earlier the same day): C16 6,727.8 and
+  C40 2,889.8 — the combined build adds **+13.1 %** on R1x and **+2.6 %** on C40 over those anchors,
+  which is where the pitch repack shows up.
+
 ## Score parity against the reference
 
 This block is the `v0.1.0` grid's parity gate: llama.cpp's capture over the post-scrub corpus

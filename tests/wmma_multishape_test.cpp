@@ -150,14 +150,16 @@ struct Forward {
   std::vector<__half> keys;
   std::vector<__half> values;
   std::vector<std::uint32_t> row_keys;
+  std::vector<std::uint32_t> row_prefixes;
   float* device_q = nullptr;
   float* device_out = nullptr;
   __half* device_keys = nullptr;
   __half* device_values = nullptr;
   std::uint32_t* device_row_keys = nullptr;
+  std::uint32_t* device_row_prefixes = nullptr;
 
   Forward(rr::AcceleratedAttentionShape geometry, std::uint32_t seed,
-          bool packed)
+          bool packed, bool dedup = false)
       : shape(geometry) {
     Rng rng(seed);
     q.assign(kRows * RowFloats(shape), 0.0F);
@@ -179,6 +181,20 @@ struct Forward {
       }
     }
 
+    if (dedup) {
+      // A piece-1 deduped pack: a head of `kWmmaAttentionKeys` rows hoisted
+      // once, document A's suffix rows on [head, 2*head), document B's on
+      // [2*head, kRows). Head rows carry begin == head (production emits
+      // exactly that), every row carries prefix_end == head, so block 1's
+      // two-phase plan must sweep document B's own tile plus the shared head
+      // tile and skip the gap tile between them - the plan's shape, on a
+      // device, with the prefix array live.
+      row_keys.assign(kRows, rr::kWmmaAttentionKeys);
+      std::fill(row_keys.begin() + 2 * rr::kWmmaAttentionKeys, row_keys.end(),
+                2 * rr::kWmmaAttentionKeys);
+      row_prefixes.assign(kRows, rr::kWmmaAttentionKeys);
+      return;
+    }
     // One document per row block: rows of the first document start at 0, rows
     // of the second at `kSecondDocumentStart`. Non-decreasing by construction,
     // which is the invariant the sweep floor at :304-306 depends on.
@@ -208,6 +224,13 @@ struct Forward {
            hipMemcpy(device_row_keys, row_keys.data(),
                      row_keys.size() * sizeof(std::uint32_t),
                      hipMemcpyHostToDevice) == hipSuccess &&
+           (row_prefixes.empty() ||
+            (hipMalloc(&device_row_prefixes,
+                       row_prefixes.size() * sizeof(std::uint32_t)) ==
+                 hipSuccess &&
+             hipMemcpy(device_row_prefixes, row_prefixes.data(),
+                       row_prefixes.size() * sizeof(std::uint32_t),
+                       hipMemcpyHostToDevice) == hipSuccess)) &&
            hipMemset(device_out, 0, q_bytes) == hipSuccess;
   }
 
@@ -221,7 +244,7 @@ struct Forward {
     return rr::LaunchQwenWmmaAttention(
         device_q, /*k=*/nullptr, /*v=*/nullptr, device_keys, device_values,
         device_out, layer_idx, /*start_pos=*/0, kRows, kMaxContext, heads,
-        kv_heads, head_dim, row_keys_ptr);
+        kv_heads, head_dim, row_keys_ptr, device_row_prefixes);
   }
 
   [[nodiscard]] bool Launch() const {
@@ -243,37 +266,39 @@ struct Forward {
     (void)hipFree(device_keys);
     (void)hipFree(device_values);
     (void)hipFree(device_row_keys);
+    (void)hipFree(device_row_prefixes);
   }
 };
 
-// Attention over one row, in FP64, reading the FP16 cache the kernel reads.
-// Returns that row alone, indexed [head * head_dim + dim].
-//
-// `first_key` is the window the caller believes was applied, which lets one
-// routine answer both "what does the whole prefix produce" and "what would this
-// document's own window produce" - the separation between those two numbers is
-// what proves the packed mask is live. `layer` selects the cache layer the same
-// way the launcher's stride does (attention_wmma.hip:724-727).
+// Attention over one row, in FP64, over an explicit list of visible keys,
+// reading the FP16 cache the kernel reads. Returns that row alone, indexed
+// [head * head_dim + dim]. The list is the whole contract: a contiguous
+// window, a head-plus-own union, or anything else the caller believes the
+// route applied - and the separation between two such answers is what proves
+// the mask is live. `layer` selects the cache layer the same way the
+// launcher's stride does (attention_wmma.hip:724-727).
 //
 // Q is rounded the way the kernel rounds it: multiplied by the softmax scale in
 // FP32, then converted to FP16 (attention_wmma.hip:233, :275-278), because the
 // fragment path consumes the rounded product and not the input.
-std::vector<double> OracleRow(const Forward& forward, std::size_t row,
-                              std::size_t first_key, std::size_t layer = 0) {
+std::vector<double> OracleRowKeys(const Forward& forward, std::size_t row,
+                                  const std::vector<std::size_t>& keys,
+                                  std::size_t layer = 0) {
   const std::size_t head_dim = forward.shape.head_dim;
   const std::size_t row_floats = RowFloats(forward.shape);
   const std::size_t kv_row = KvRowHalves(forward.shape);
   const std::size_t heads = forward.shape.num_heads;
   const std::size_t kv_heads = forward.shape.num_kv_heads;
   const float scale = rr::AttentionScale(forward.shape.head_dim);
-  Check(first_key <= row, "the oracle was asked for a window past its own row");
+  Check(!keys.empty() && keys.back() <= row,
+        "the oracle was asked for keys past the row's causal horizon");
   const std::size_t layer_offset = layer * kMaxContext * kv_row;
 
   std::vector<double> context(row_floats, 0.0);
   for (std::size_t head = 0; head < heads; ++head) {
     const std::size_t kv_head = head / (heads / kv_heads);
     std::vector<double> scores;
-    for (std::size_t key = first_key; key <= row; ++key) {
+    for (const std::size_t key : keys) {
       const std::size_t cache_row =
           layer_offset + key * kv_row + kv_head * head_dim;
       double dot = 0.0;
@@ -295,7 +320,7 @@ std::vector<double> OracleRow(const Forward& forward, std::size_t row,
     }
     for (std::size_t index = 0; index < scores.size(); ++index) {
       const std::size_t cache_row =
-          layer_offset + (first_key + index) * kv_row + kv_head * head_dim;
+          layer_offset + keys[index] * kv_row + kv_head * head_dim;
       for (std::size_t dim = 0; dim < head_dim; ++dim) {
         context[head * head_dim + dim] +=
             scores[index] * __half2float(forward.values[cache_row + dim]);
@@ -306,6 +331,16 @@ std::vector<double> OracleRow(const Forward& forward, std::size_t row,
     }
   }
   return context;
+}
+
+// The contiguous-window form: keys [first_key, row], the single-window mask.
+std::vector<double> OracleRow(const Forward& forward, std::size_t row,
+                              std::size_t first_key, std::size_t layer = 0) {
+  Check(first_key <= row, "the oracle was asked for a window past its own row");
+  std::vector<std::size_t> keys;
+  keys.reserve(row - first_key + 1);
+  for (std::size_t key = first_key; key <= row; ++key) keys.push_back(key);
+  return OracleRowKeys(forward, row, keys, layer);
 }
 
 // How far a downloaded row sits from its oracle. `excess` is the largest
@@ -631,6 +666,110 @@ void TestPackedWindowIsHonored() {
   }
 }
 
+// The device proof of the two-phase sweep's contract: a deduped pack launched
+// with a non-null `row_prefix_end` (default-null parameter in ops.hpp:60) must
+// answer, for a document-B row, the union of the hoisted head [0, head) and
+// its own causal window [2*head, row], with the gap between them absent. If
+// the shared phase never landed the head keys would be missing; if the gap
+// were swept with a broken mask the gap keys would appear. Either moves the
+// graded row against the union oracle, and the whole-prefix oracle sitting
+// measurably farther away shows the union - not a coincidence - was graded.
+void CheckDedupPackWindows(rr::AcceleratedAttentionShape shape) {
+  constexpr std::size_t kHeadRows = rr::kWmmaAttentionKeys;
+  Forward forward(shape, 0xD0DED0U, /*packed=*/false, /*dedup=*/true);
+  if (!forward.AllocateAndUpload()) {
+    forward.Free();
+    Check(false, "device allocation failed for the dedup forward");
+    return;
+  }
+  if (!forward.Launch()) {
+    forward.Free();
+    Check(false, "the dedup forward was declined");
+    return;
+  }
+  Check(hipDeviceSynchronize() == hipSuccess, "dedup forward faulted");
+  const std::vector<float> output = forward.ReadOut();
+
+  const std::size_t row = kRows - 1;  // a document-B row
+  std::vector<std::size_t> union_keys;
+  for (std::size_t key = 0; key < kHeadRows; ++key) union_keys.push_back(key);
+  for (std::size_t key = 2 * kHeadRows; key <= row; ++key) {
+    union_keys.push_back(key);
+  }
+  const std::vector<double> as_union = OracleRowKeys(forward, row, union_keys);
+  const std::vector<double> whole = OracleRow(forward, row, 0);
+
+  double separation = 0.0;
+  for (std::size_t column = 0; column < whole.size(); ++column) {
+    separation =
+        std::max(separation, std::fabs(whole[column] - as_union[column]));
+  }
+  Check(separation > 1.0e-3,
+        "the head+own and whole-prefix oracles are indistinguishable, so this "
+        "case proves nothing - the operands need more contrast");
+
+  const RowGrade union_grade = GradeRow(output, row, as_union);
+  const RowGrade whole_grade = GradeRow(output, row, whole);
+  Check(union_grade.excess <= 0.0,
+        "a deduped row does not match the head+own union oracle");
+  Check(union_grade.worst_difference < whole_grade.worst_difference,
+        "a deduped row attended the gap, not the head plus its own window");
+
+  // Document A's two intervals touch (begin == head), so its rows keep the
+  // full causal prefix: a shared phase that double-counted or dropped head
+  // keys lands here instead.
+  const std::size_t touching = kHeadRows + 4;
+  const RowGrade doc_a =
+      GradeRow(output, touching, OracleRow(forward, touching, 0));
+  Check(doc_a.excess <= 0.0,
+        "a touching-window row gained or lost keys in the shared phase");
+
+  // A head row's own window is empty (begin == head > row): its visible set
+  // is the head interval, identical to what a plain causal forward yields, and
+  // the masked own tile is an exact no-op on the online-softmax state. The
+  // strongest true claim is therefore byte equality with the knob-off route -
+  // which is the gap-skip no-op identity itself, on the device. The FP64
+  // tolerance grade is deliberately NOT applied here: at 24/4/256 the shipped
+  // kernel sits 1.4e-4 from the oracle on this short window under BOTH routes
+  // (measured identical), and that band is fragment rounding, not dedup.
+  const std::size_t head_row = kHeadRows / 2;
+  Forward plain(shape, 0xD0DED0U, /*packed=*/false);
+  if (plain.AllocateAndUpload() && plain.Launch()) {
+    Check(hipDeviceSynchronize() == hipSuccess,
+          "the knob-off attribution forward faulted");
+    const std::vector<float> plain_output = plain.ReadOut();
+    const std::size_t row_floats = RowFloats(shape);
+    Check(std::memcmp(&plain_output[head_row * row_floats],
+                      &output[head_row * row_floats],
+                      row_floats * sizeof(float)) == 0,
+          "a head row moved from the knob-off route: the masked own tile is "
+          "not a no-op, or the head interval is clipped");
+    std::printf("     head row: byte-identical to the knob-off route (%zu floats)\n",
+                row_floats);
+  } else {
+    Check(false, "the knob-off attribution forward was declined");
+  }
+  plain.Free();
+
+  for (const float value : output) {
+    Check(std::isfinite(value), "a non-finite value reached the dedup output");
+  }
+  std::printf(
+      "     dedup windows: row %zu matches head[0,%zu)+own[%zu,%zu] at %.3e "
+      "and sits %.3e from the whole prefix (oracles differ by %.3e)\n",
+      row, kHeadRows, 2 * kHeadRows, row, union_grade.worst_difference,
+      whole_grade.worst_difference, separation);
+}
+
+void TestDedupPackWindowsAreHonored() {
+  for (const auto& shape : rr::kAcceleratedAttentionShapes) {
+    CheckDedupPackWindows(shape);
+  }
+  std::printf(
+      "ok   dedup windows: two-phase sweep graded device-side at every "
+      "admitted shape\n");
+}
+
 // Two identical launches must agree byte for byte. WMMA accumulates per block
 // with no atomics and no cross-block state, so any difference means a register
 // or an LDS tile from one launch reached the next - the failure mode a
@@ -684,6 +823,7 @@ int main() {
   TestRouteAcceptanceMovesTheLaunchCounter();
   TestOracleParityOnEveryAdmittedRow();
   TestPackedWindowIsHonored();
+  TestDedupPackWindowsAreHonored();
   TestLaunchIsDeterministic();
 
   std::printf(
