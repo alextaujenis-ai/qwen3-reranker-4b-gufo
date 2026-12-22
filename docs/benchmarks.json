@@ -2,30 +2,40 @@
   "schema": "gufo-benchmarks/2",
   "model": {
     "id": "qwen3-reranker-4b",
-    "name": "Qwen3-Reranker-4B (BF16, qwen3_reranker_4b extension)",
+    "name": "Qwen3-Reranker-4B",
+    "short": "Reranker 4B",
     "category": "reranker",
+    "class": "companion",
+    "summary": "Qwen3-Reranker-4B served by `gufo serve rerank` through the qwen3_reranker_4b extension on AMD Strix Halo (gfx1151), scored off the `yes`/`no` rows of the language-model head with shared-prefix dedup always on.",
     "format": "Official BF16 safetensors",
-    "summary": "Qwen3-Reranker-4B served by `gufo serve rerank` through the qwen3_reranker_4b extension on AMD Strix Halo (gfx1151). Scores are graded against HF transformers fp32 goldens; throughput is wall-clock over HTTP with token counts taken from the server's usage.total_tokens.",
+    "sources": [
+      "src/**"
+    ],
     "variants": {
       "default": {
         "label": "BF16",
-        "description": "Official BF16 safetensors at /opt/models/gufo/qwen3-reranker-4b, hipBLASLt plan cache warmed from the tuned plan database."
+        "description": "Official BF16 safetensors at /opt/models/gufo/qwen3-reranker-4b, hipBLASLt plans warmed from the tuned plan database."
       }
-    },
-    "notes": [
-      "Served scores over the golden corpus are byte-identical to the v0.3.x collection of record (sha256 53b2cc9305c5ef709fcdcca5f12757f2e2b76b9549aef67cda2277e97b67d83b), so the vendored kernels in 0.4.0 produce the same numerics as 0.3.x.",
-      "FP32 golden parity on the measured binary: decision band 7.0 mean |delta margin| 0.0083, p99 0.0165; all-document band 999 mean 0.0115, p99 0.0325; 0 gap-rule flips; Spearman 1.0; top-1 equal. Goldens rerank_corpus_fp32_amd2.json sha256 4aa333ac57ed062f77e05770bd5a9e7a64377c34a24f2251e571052c89d4aadf, built from corpus bytes c220371ccb3ad99cda24f2eb74429b182a91fa0ce53e0f127b2cd3997afaf998.",
-      "The llama.cpp reference column is not re-measured in this run and is therefore absent here; the frozen b13171 baseline lives in docs/BENCHMARKS.md."
-    ]
+    }
   },
   "hosts": {
-    "amd2-gfx1151": {
-      "gpuArchitecture": "gfx1151",
-      "gpuName": "AMD Radeon 8060S Graphics",
+    "b2879ae96fcc6bfc312a7c41bc731dbc1131c805dae5039a58aee626897f11d3": {
+      "cppStandard": "C++20",
+      "cpuArchitecture": "x86_64",
+      "cpuLogicalCores": 32,
       "cpuModel": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
-      "memoryTotalBytes": 133143986176,
+      "cpuPhysicalCores": 16,
+      "cxxCompiler": "GCC 15.2.0",
+      "gpuArchitecture": "gfx1151",
+      "gpuComputeUnits": 40,
+      "gpuDriver": "amdgpu",
+      "gpuName": "AMD Radeon 8060S Graphics",
+      "gpuPciId": "1002:1586",
       "kernelRelease": "7.0.0-44-generic",
-      "osName": "Ubuntu 26.04.1 LTS",
+      "memoryTotalBytes": 132569010176,
+      "memoryType": "LPDDR5X (Unified)",
+      "rocmVersion": "10.1.0",
+      "schemaVersion": "1.0.0",
       "platform": "Strix Halo"
     }
   },
@@ -41,34 +51,88 @@
     }
   },
   "runs": {
-    "gufo-2026-12-20-v040-amd2": {
+    "gufo-2026-12-21-6162ae2b-requests": {
       "engine": "gufo",
-      "version": "b4ffa663343bc76d565d554a91a4985e8fe005e7",
-      "build": "8c5204d6a8e52394",
-      "date": "2026-12-20",
-      "host": "amd2-gfx1151",
-      "command": [
-        "gufo", "serve", "rerank",
-        "--model", "/opt/models/gufo/qwen3-reranker-4b",
-        "--port", "8090",
-        "--max-batch-tokens", "8192",
-        "--max-length", "8192"
-      ],
+      "version": "6162ae2b8e6a1368fa421eddf60ecca300c2869d",
+      "dirty": false,
+      "date": "2026-12-21",
+      "host": "b2879ae96fcc6bfc312a7c41bc731dbc1131c805dae5039a58aee626897f11d3",
       "extension": {
         "name": "qwen3_reranker_4b",
-        "version": "0.4.1",
-        "revision": "624a4abd3ea5d764e5936772fdf4da5a7a00fe44"
+        "version": "0.5.0",
+        "revision": "6238764002b8643697298152321dfd8432f3d542"
       },
+      "command": [
+        "gufo",
+        "serve",
+        "rerank",
+        "--model",
+        "/opt/models/gufo/qwen3-reranker-4b",
+        "--port",
+        "8090",
+        "--max-connections",
+        "16",
+        "--max-length",
+        "8192",
+        "--max-batch-tokens",
+        "8192"
+      ],
       "notes": [
-        "Measured at extension release v0.4.0 (tag v0.4.0). Binary /opt/gufo/build/v0.43.0/gufo, sha256 prefix 8c5204d6a8e52394, stock Gufo v0.43.0, Extension API 0.3.111; the tree hashes e877fde4647afd19 for tests/wmma_multishape_test.cpp and 3852bdff9625c1ea for src/hip/kernels/ops.hpp equal the published blobs. ctest -R qwen3_reranker_4b at v0.4.0: 18/18 passed, 0 skipped.",
-        "Environment: GUFO_DISPATCH_TELEMETRY=1, GUFO_HIPBLASLT_PLAN_CACHE=/opt/gufo/run/scratch-plans-v040.bin seeded from the tuned plan database (sha256 b78b875f0924acb78b9e140b8b986ad6d2ecc9624426de9485a93fec806fbcb5). Startup proof line: event=hipblaslt plan_cache instance=rerank_ext status=loaded records=25 shapes=5; every plan_source line in the measured log reads source=database (0 heuristic), so every cell here is a warm-plan-cache cell.",
-        "Quiet device bracketing every cell: zero llama-server processes, exactly one rerank server, GTT steady at 10,466,660,352 bytes across all eight grid cells (no co-tenant); edge temperature 30000 mC before the first cell, 47000 mC after the last.",
-        "Fast path green in every measured cell: event=attention route=wmma launches_fwd=36 layers=36, plan telemetry cache_hits tracking dispatches.",
-        "Concurrency cells use the certified 16-document corpus c220371ccb3ad99cda24f2eb74429b182a91fa0ce53e0f127b2cd3997afaf998 (1,641 usage.total_tokens per request), harness tools/rerank_stream_bench.py b661d3f349579bafe066e586cef0df3451e83d21ef1345945ce500b0cd3df5fe, REPS ladder 40/20/12/8 at 1/2/4/8 streams, REPEATS=3, two independent sweeps, median of the six samples. Rank gate vs the capture over those same bytes (reference sha256 8afc17c70be1075c6633dacdaeafa991f775a62950f3b1aed251074f0aa392ba): rank_order_identical true and top_k_agreement 1.0 in all 24 measured repeats.",
-        "40-document cell: 600-word recursive sections of gufo docs at main regenerated on the measurement box, sha256 0bab168fb60810fe84037656a380a224c9b821a99878e562274581e762df2f1d, 42,519 usage.total_tokens per request (1,063 per query/document pair). Those exact bytes were hashed on the box and sent from that same file; the generator reads a moving main, so re-running it later does not reproduce this digest. The rerank modality accepts no --context flag (\"error: unexpected argument '--context' found\"), so the cell is measured at the native per-sequence ceiling --max-length 8192 with documents unshrunk; the server logged pack rows capped at 8192 over 6 forwards per request.",
-        "wall_s is the whole-request HTTP round trip: median of three timed single-request repeats at the 40-document cell, median per-request latency within the cell for the concurrency rows (requests overlap when concurrency is above one).",
-        "peak_device_memory_bytes is hipMemGetInfo total-minus-free, peak across the 40-document workload sampled every 100 ms, minus the reading taken with no server resident (4,265,390,080 bytes; peak 15,212,085,248). On this box the reading is constant while a sampler's own HIP context lives, so baseline and peak are taken in separate processes. amdgpu GTT corroborates: idle 18,714,624 bytes, loaded 8,423,567,360, during the cell 10,905,006,080 (within 0.4%).",
-        "load_ready_s is exec of the serve command to the first HTTP 200 on /health, three runs, page cache evicted (sync; echo 3 > /proc/sys/vm/drop_caches) before each."
+        "Binary sha256 474ca4aa97103a3080df97f871975f83107444308868ffd1b02ec6a0711f83f1; Extension API 0.3.122; served on the certification host.",
+        "Grid cells R1x/R2x/R4x/R8x run corpus bench/rerank_corpus.json (sha256 e2d50d47855f639ee75d033261c65c1e9eddaa51e19db4134ad4475326458ffb, 1,612 usage.total_tokens per request): REPS=4 per stream, REPEATS=3, two independent sweeps, medians of the sweep medians; rank_order_identical true with top_k_agreement 1.0 in every cell; fast-path counter green.",
+        "The 40-document cell runs corpus 40doc.json (sha256 60e11e64322eb2db32940b2605e1b896682e342931cce38a75faceb95f66063f, 42,780 usage.total_tokens per request) at concurrency 1, median of 3 timed repeats, spread 0.51 %; rank axis null there \u2014 no certified reference is installed over those corpus bytes, so the axis reports null with this note rather than a verdict.",
+        "wall_s is the median request latency at the stated concurrency; input_tok_s is the aggregate server throughput over usage.total_tokens. ",
+        "Quiet host verified before every cell by process list and GTT probe; hipBLASLt plan cache warmed from the tuned plan database."
+      ]
+    },
+    "gufo-2026-12-21-6162ae2b-loading": {
+      "engine": "gufo",
+      "version": "6162ae2b8e6a1368fa421eddf60ecca300c2869d",
+      "dirty": false,
+      "date": "2026-12-21",
+      "host": "b2879ae96fcc6bfc312a7c41bc731dbc1131c805dae5039a58aee626897f11d3",
+      "extension": {
+        "name": "qwen3_reranker_4b",
+        "version": "0.5.0",
+        "revision": "6238764002b8643697298152321dfd8432f3d542"
+      },
+      "command": [
+        "gufo",
+        "serve",
+        "rerank",
+        "--model",
+        "/opt/models/gufo/qwen3-reranker-4b",
+        "--port",
+        "8090"
+      ],
+      "notes": [
+        "load_ready_s is exec-to-first-/health-200 measured from the launch epoch to the first HTTP 200 (2 s poll cadence): 1797893532.808 to 1797893547.140.",
+        "Server-side loader stamps load_completed kind=rerank elapsed_ms=3041 rss_mib=8025 gpu_device_used_mib=12417; the exec-to-health figure is published because it covers process start, HIP context, weights and warm-up."
+      ]
+    },
+    "gufo-2026-12-21-6162ae2b-memory": {
+      "engine": "gufo",
+      "version": "6162ae2b8e6a1368fa421eddf60ecca300c2869d",
+      "dirty": false,
+      "date": "2026-12-21",
+      "host": "b2879ae96fcc6bfc312a7c41bc731dbc1131c805dae5039a58aee626897f11d3",
+      "extension": {
+        "name": "qwen3_reranker_4b",
+        "version": "0.5.0",
+        "revision": "6238764002b8643697298152321dfd8432f3d542"
+      },
+      "command": [
+        "gufo",
+        "serve",
+        "rerank",
+        "--model",
+        "/opt/models/gufo/qwen3-reranker-4b",
+        "--port",
+        "8090"
+      ],
+      "notes": [
+        "Peak device memory is the GTT reading (/sys/class/drm/card0/device/mem_info_gtt_used) at the close of the 40-document cell on the quiet host: 11,047,567,360 B against an idle baseline of 18,661,376 B.",
+        "GTT returns to the idle baseline at teardown, confirming no residency leak; rocm-smi is absent on this kernel, so GTT is the residency truth."
       ]
     }
   },
@@ -76,94 +140,181 @@
     {
       "id": "requests",
       "title": "Served request",
-      "fixed": {
-        "context": 8192
+      "description": "Median request latency and aggregate input throughput. 16-document cells run corpus e2d50d47\u2026 (1,612 tokens per request); the canonical 40-document cell runs corpus 60e11e64\u2026 (42,780 tokens per request). The llama.cpp reference was not re-measured in this window.",
+      "fixed": {},
+      "axes": [
+        "documents",
+        "concurrency"
+      ],
+      "metrics": [
+        "wall_s",
+        "input_tok_s"
+      ],
+      "compare": "llama.cpp",
+      "display": {
+        "units": {
+          "input_tok_s": "ktok/s"
+        }
       },
-      "axes": ["documents", "concurrency"],
-      "metrics": ["wall_s", "input_tok_s"],
       "results": [
         {
           "engine": "gufo",
-          "params": {"documents": 40, "concurrency": 1},
+          "params": {
+            "documents": 40,
+            "concurrency": 1
+          },
           "status": "measured",
-          "run": "gufo-2026-12-20-v040-amd2",
           "metrics": {
-            "wall_s": {"value": 15.03, "sd": null, "n": 3},
-            "input_tok_s": {"value": 2829.8, "sd": null, "n": 3}
-          }
+            "wall_s": {
+              "value": 14.497,
+              "digits": 3
+            },
+            "input_tok_s": {
+              "value": 2949.7,
+              "digits": 0
+            }
+          },
+          "run": "gufo-2026-12-21-6162ae2b-requests"
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "documents": 40,
+            "concurrency": 1
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp b13171 is the frozen reference column and was not re-measured against host v0.44.0 in this window; its rates (1,102.5 / 1,110.2 / 1,098.8 / 1,099.0 tok/s at 1/2/4/8 streams, corpus e2d50d47\u2026) live in docs/BENCHMARKS.md."
         },
         {
           "engine": "gufo",
-          "params": {"documents": 16, "concurrency": 1},
+          "params": {
+            "documents": 16,
+            "concurrency": 1
+          },
           "status": "measured",
-          "run": "gufo-2026-12-20-v040-amd2",
           "metrics": {
-            "wall_s": {"value": 0.6167, "sd": null, "n": 6},
-            "input_tok_s": {"value": 2674.9, "sd": null, "n": 6}
-          }
+            "wall_s": {
+              "value": 0.2128,
+              "digits": 4
+            },
+            "input_tok_s": {
+              "value": 7573.6,
+              "digits": 0
+            }
+          },
+          "run": "gufo-2026-12-21-6162ae2b-requests"
         },
         {
           "engine": "gufo",
-          "params": {"documents": 16, "concurrency": 2},
+          "params": {
+            "documents": 16,
+            "concurrency": 2
+          },
           "status": "measured",
-          "run": "gufo-2026-12-20-v040-amd2",
           "metrics": {
-            "wall_s": {"value": 1.216, "sd": null, "n": 6},
-            "input_tok_s": {"value": 2704.1, "sd": null, "n": 6}
-          }
+            "wall_s": {
+              "value": 0.4214,
+              "digits": 4
+            },
+            "input_tok_s": {
+              "value": 7636.5,
+              "digits": 0
+            }
+          },
+          "run": "gufo-2026-12-21-6162ae2b-requests"
         },
         {
           "engine": "gufo",
-          "params": {"documents": 16, "concurrency": 4},
+          "params": {
+            "documents": 16,
+            "concurrency": 4
+          },
           "status": "measured",
-          "run": "gufo-2026-12-20-v040-amd2",
           "metrics": {
-            "wall_s": {"value": 2.3386, "sd": null, "n": 6},
-            "input_tok_s": {"value": 2805.2, "sd": null, "n": 6}
-          }
+            "wall_s": {
+              "value": 0.7853,
+              "digits": 4
+            },
+            "input_tok_s": {
+              "value": 8205.8,
+              "digits": 0
+            }
+          },
+          "run": "gufo-2026-12-21-6162ae2b-requests"
         },
         {
           "engine": "gufo",
-          "params": {"documents": 16, "concurrency": 8},
+          "params": {
+            "documents": 16,
+            "concurrency": 8
+          },
           "status": "measured",
-          "run": "gufo-2026-12-20-v040-amd2",
           "metrics": {
-            "wall_s": {"value": 4.6184, "sd": null, "n": 6},
-            "input_tok_s": {"value": 2842.4, "sd": null, "n": 6}
-          }
+            "wall_s": {
+              "value": 1.4924,
+              "digits": 4
+            },
+            "input_tok_s": {
+              "value": 8467.3,
+              "digits": 0
+            }
+          },
+          "run": "gufo-2026-12-21-6162ae2b-requests"
         }
       ]
     },
     {
       "id": "loading",
       "title": "Loading time",
-      "fixed": {"context": 8192, "concurrency": 1},
-      "axes": ["model_variant"],
-      "metrics": ["load_ready_s"],
-      "variant": "default",
+      "description": "Server launch to first HTTP 200 on /health, cold page cache, exec-to-health.",
+      "fixed": {},
+      "axes": [
+        "model_variant"
+      ],
+      "metrics": [
+        "load_ready_s"
+      ],
       "results": [
         {
           "engine": "gufo",
-          "params": {"model_variant": "default"},
+          "params": {
+            "model_variant": "default"
+          },
           "status": "measured",
-          "run": "gufo-2026-12-20-v040-amd2",
-          "metrics": {"load_ready_s": {"value": 3.0, "sd": null, "n": 3}}
+          "metrics": {
+            "load_ready_s": {
+              "value": 14.33,
+              "digits": 2
+            }
+          },
+          "run": "gufo-2026-12-21-6162ae2b-loading"
         }
       ]
     },
     {
       "id": "memory",
       "title": "Memory occupation",
-      "fixed": {"context": 8192, "concurrency": 1},
-      "axes": ["workload"],
-      "metrics": ["peak_device_memory_bytes"],
+      "description": "Peak device (GTT) memory in use during the 40-document cell on the quiet host.",
+      "fixed": {},
+      "axes": [
+        "workload"
+      ],
+      "metrics": [
+        "peak_device_memory_bytes"
+      ],
       "results": [
         {
           "engine": "gufo",
-          "params": {"workload": "40 documents"},
+          "params": {
+            "workload": "40 documents"
+          },
           "status": "measured",
-          "run": "gufo-2026-12-20-v040-amd2",
-          "metrics": {"peak_device_memory_bytes": {"value": 10946695168, "sd": null, "n": 1}}
+          "metrics": {
+            "peak_device_memory_bytes": {
+              "value": 11047567360
+            }
+          },
+          "run": "gufo-2026-12-21-6162ae2b-memory"
         }
       ]
     }

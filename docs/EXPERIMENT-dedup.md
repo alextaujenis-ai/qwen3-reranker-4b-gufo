@@ -65,7 +65,7 @@ tile invisible to every row of its block, every swept tile live.
 - `answer_row` is remapped in `ForwardPack` (`- slot * shared`); the map's
   "unchanged" holds only for the planner's own full-layout rows.
 
-## Measured cells (P0 → piece 1, amd1)
+## Measured cells (P0 → piece 1)
 
 Harness `tools/rerank_stream_bench.py`, certified corpus (16-doc C16: 1641
 packed rows, head S 68–74; 40-doc C40), STREAMS=1 REPS=2, median tok_s.
