@@ -8,9 +8,6 @@
     "class": "companion",
     "summary": "Qwen3-Reranker-4B served by `gufo serve rerank` through the qwen3_reranker_4b extension on AMD Strix Halo (gfx1151), scored off the `yes`/`no` rows of the language-model head with shared-prefix dedup always on.",
     "format": "Official BF16 safetensors",
-    "sources": [
-      "src/**"
-    ],
     "variants": {
       "default": {
         "label": "BF16",
@@ -80,7 +77,7 @@
       "notes": [
         "Binary sha256 474ca4aa97103a3080df97f871975f83107444308868ffd1b02ec6a0711f83f1; Extension API 0.3.122; served on the certification host.",
         "Grid cells R1x/R2x/R4x/R8x run corpus bench/rerank_corpus.json (sha256 e2d50d47855f639ee75d033261c65c1e9eddaa51e19db4134ad4475326458ffb, 1,612 usage.total_tokens per request): REPS=4 per stream, REPEATS=3, two independent sweeps, medians of the sweep medians; rank_order_identical true with top_k_agreement 1.0 in every cell; fast-path counter green.",
-        "The 40-document cell runs corpus 40doc.json (sha256 60e11e64322eb2db32940b2605e1b896682e342931cce38a75faceb95f66063f, 42,780 usage.total_tokens per request) at concurrency 1, median of 3 timed repeats, spread 0.51 %; rank axis null there \u2014 no certified reference is installed over those corpus bytes, so the axis reports null with this note rather than a verdict.",
+        "The 40-document cell runs corpus 40doc.json (sha256 60e11e64322eb2db32940b2605e1b896682e342931cce38a75faceb95f66063f, 42,780 usage.total_tokens per request) at concurrency 1, median of 3 timed repeats, spread 0.51 %; rank axis null there — no certified reference is installed over those corpus bytes, so the axis reports null with this note rather than a verdict.",
         "wall_s is the median request latency at the stated concurrency; input_tok_s is the aggregate server throughput over usage.total_tokens. ",
         "Quiet host verified before every cell by process list and GTT probe; hipBLASLt plan cache warmed from the tuned plan database."
       ]
@@ -140,7 +137,7 @@
     {
       "id": "requests",
       "title": "Served request",
-      "description": "Median request latency and aggregate input throughput. 16-document cells run corpus e2d50d47\u2026 (1,612 tokens per request); the canonical 40-document cell runs corpus 60e11e64\u2026 (42,780 tokens per request). The llama.cpp reference was not re-measured in this window.",
+      "description": "Median request latency and aggregate input throughput. 16-document cells run corpus e2d50d47… (1,612 tokens per request); the canonical 40-document cell runs corpus 60e11e64… (42,780 tokens per request). The llama.cpp reference was not re-measured in this window.",
       "fixed": {},
       "axes": [
         "documents",
@@ -183,7 +180,7 @@
             "concurrency": 1
           },
           "status": "unsupported",
-          "reason": "llama.cpp b13171 is the frozen reference column and was not re-measured against host v0.44.0 in this window; its rates (1,102.5 / 1,110.2 / 1,098.8 / 1,099.0 tok/s at 1/2/4/8 streams, corpus e2d50d47\u2026) live in docs/BENCHMARKS.md."
+          "reason": "llama.cpp b13171 is the frozen reference column and was not re-measured against host v0.44.0 in this window; its rates (1,102.5 / 1,110.2 / 1,098.8 / 1,099.0 tok/s at 1/2/4/8 streams, corpus e2d50d47…) live in docs/BENCHMARKS.md."
         },
         {
           "engine": "gufo",
