@@ -220,14 +220,20 @@ class KernelSourcePins(unittest.TestCase):
             cls.source = cls.kernel.read()
 
     def test_sweep_loop_starts_at_the_clamped_value(self):
+        # The two-phase sweep walks tile_start(t); tile 0 of the own phase is
+        # the block's floor, and that floor is the clamped one - the loop
+        # cannot begin before min(own_floor, max_visible).
         self.assertRegex(
             self.source,
-            r"for \(std::uint32_t key_start = sweep_start;\s*"
-            r"key_start < max_visible;")
+            r"for \(std::uint32_t t = 0; t < sweep_tiles; \+\+t\) \{\s*"
+            r"const std::uint32_t key_start = tile_start\(t\);")
+        self.assertRegex(
+            self.source,
+            r"return t < own_tiles \? own_floor \+ t \* kKeys")
 
     def test_loads_are_staged_from_the_clamped_value(self):
-        self.assertIn("load_k(sweep_start, k_cur);", self.source)
-        self.assertIn("load_v(sweep_start, v_cur);", self.source)
+        self.assertIn("load_k(tile_start(0u), k_cur);", self.source)
+        self.assertIn("load_v(tile_start(0u), v_cur);", self.source)
 
     def test_window_floor_rounds_down_by_one_key_tile(self):
         self.assertRegex(
@@ -236,8 +242,13 @@ class KernelSourcePins(unittest.TestCase):
     def test_clamp_cannot_pass_max_visible(self):
         self.assertRegex(
             self.source,
-            r"if \(sweep_start > max_visible\) \{\s*\n\s*sweep_start = "
-            r"max_visible;")
+            r"own_floor = min\(own_floor, max_visible\);")
+        # The shared phase clips at the own floor too, so neither phase can
+        # sweep past the window the block is allowed to see.
+        self.assertRegex(
+            self.source,
+            r"min\(\(union_hi \+ \(kKeys - 1u\)\) & ~\(kKeys - 1u\), "
+            r"own_floor\)")
 
 
 if __name__ == "__main__":
