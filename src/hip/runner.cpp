@@ -738,9 +738,6 @@ void Qwen3RerankerRunner::ForwardPack(
                         rows * sizeof(std::uint32_t),
                         hipMemcpyHostToDevice));
   }
-  std::fprintf(stderr,
-               "dedup pack rows=%zu shared=%zu groups=%zu segments=%zu\n",
-               real_rows, shared, dedup.groups, dedup.segments.size());
   // The kernels take null prefix arrays for a pack that did not dedup, so
   // their window arithmetic degenerates to the shipped single-window form.
   const std::uint32_t* const launch_prefixes =
