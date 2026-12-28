@@ -105,6 +105,44 @@ namespace gufo::qwen3_reranker::hip {
 
 namespace {
 
+// The value of lane ^ O (O a power of two below 32), with every lane of the
+// wave active: one VALU permute instruction, where __shfl_xor is a
+// multi-instruction sequence through the LDS unit. The same bits move.
+template <std::uint32_t O>
+__device__ __forceinline__ float LanePeer(float v) {
+  const std::uint32_t u = __float_as_uint(v);
+  if constexpr (O == 16) {
+    return __uint_as_float(__builtin_amdgcn_permlanex16(
+        0U, u, 0x76543210u, 0xfedcba98u, true, false));
+  } else {
+    constexpr auto kSelect = [](std::uint32_t first) {
+      std::uint32_t sel = 0;
+      for (std::uint32_t i = 0; i < 8; ++i)
+        sel |= ((first + i) ^ O) << (4 * i);
+      return sel;
+    };
+    constexpr std::uint32_t kLow = kSelect(0), kHigh = kSelect(8);
+    return __uint_as_float(
+        __builtin_amdgcn_permlane16(0U, u, kLow, kHigh, true, false));
+  }
+}
+// Butterfly reduce over kSoftmaxLanes lanes in ascending offset order - the
+// same order, and so the same bits, as the __shfl_xor loops they replace.
+template <std::uint32_t OFF, std::uint32_t LIMIT>
+__device__ __forceinline__ float XorMax(float v) {
+  if constexpr (OFF < LIMIT)
+    return XorMax<(OFF << 1), LIMIT>(fmaxf(v, LanePeer<OFF>(v)));
+  else
+    return v;
+}
+template <std::uint32_t OFF, std::uint32_t LIMIT>
+__device__ __forceinline__ float XorSum(float v) {
+  if constexpr (OFF < LIMIT)
+    return XorSum<(OFF << 1), LIMIT>(v + LanePeer<OFF>(v));
+  else
+    return v;
+}
+
 // One row of kAcceleratedAttentionShapes as compile-time constants.
 // Everything below sizes itself from the head geometry, so a second shape costs
 // an instantiation rather than an edit.
@@ -509,10 +547,7 @@ __launch_bounds__(kWmmaThreads,
                         : -INFINITY;
         part_max = fmaxf(part_max, vals[m]);
       }
-#pragma unroll
-      for (std::uint32_t off = 1; off < kSoftmaxLanes; off <<= 1) {
-        part_max = fmaxf(part_max, __shfl_xor(part_max, off));
-      }
+      part_max = XorMax<1, kSoftmaxLanes>(part_max);
       const float prev_max = running_max;
       const float next_max = fmaxf(prev_max, part_max);
       const float prior_scale =
@@ -524,10 +559,7 @@ __launch_bounds__(kWmmaThreads,
         part_sum += w;
         p_lds[rg][(seg * kPerLane) + m] = static_cast<__half>(w);
       }
-#pragma unroll
-      for (std::uint32_t off = 1; off < kSoftmaxLanes; off <<= 1) {
-        part_sum += __shfl_xor(part_sum, off);
-      }
+      part_sum = XorSum<1, kSoftmaxLanes>(part_sum);
       running_max = next_max;
       running_sum = (running_sum * prior_scale) + part_sum;
       if (seg == 0)
