@@ -37,6 +37,29 @@
 
 namespace gufo::qwen3_reranker::hip {
 
+namespace {
+// The value of lane ^ O (O a power of two below 32), with every lane of the
+// wave active: one VALU permute instruction, where __shfl_xor is a
+// multi-instruction sequence through the LDS unit. The same bits move.
+template <std::uint32_t O>
+__device__ __forceinline__ float LanePeer(float v) {
+  const std::uint32_t u = __float_as_uint(v);
+  if constexpr (O == 16) {
+    return __uint_as_float(__builtin_amdgcn_permlanex16(
+        0U, u, 0x76543210u, 0xfedcba98u, true, false));
+  } else {
+    constexpr auto kSelect = [](std::uint32_t first) {
+      std::uint32_t sel = 0;
+      for (std::uint32_t i = 0; i < 8; ++i)
+        sel |= ((first + i) ^ O) << (4 * i);
+      return sel;
+    };
+    constexpr std::uint32_t kLow = kSelect(0), kHigh = kSelect(8);
+    return __uint_as_float(
+        __builtin_amdgcn_permlane16(0U, u, kLow, kHigh, true, false));
+  }
+}
+}  // namespace
 
 __device__ __forceinline__ float4 LoadBatchedHalf4(const __half* source) {
   const auto* pairs = reinterpret_cast<const __half2*>(source);
@@ -126,9 +149,13 @@ __global__ void BatchedAttentionKernel(
             use_f16_cache ? LoadBatchedHalf4(k_p_f16 + (d * 4)) : k_p_vec[d];
         dot += (qv.x * kv.x) + (qv.y * kv.y) + (qv.z * kv.z) + (qv.w * kv.w);
       }
-      for (int offset = 16; offset > 0; offset >>= 1) {
-        dot += __shfl_xor(dot, offset);
-      }
+      // Full-warp butterfly in the same descending offset order as the
+      // __shfl_xor loop it replaces - same order, same bits.
+      dot += LanePeer<16>(dot);
+      dot += LanePeer<8>(dot);
+      dot += LanePeer<4>(dot);
+      dot += LanePeer<2>(dot);
+      dot += LanePeer<1>(dot);
       if (lane_id == 0) {
         s_scores[p] = dot * scale;
       }
