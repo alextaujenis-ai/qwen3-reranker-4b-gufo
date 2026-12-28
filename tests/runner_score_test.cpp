@@ -339,13 +339,11 @@ int main(int argc, char** argv) {
   // This is the feature rung for the extension-owned hipBLASLt route: it
   // enters through `ScoreRows`, the same door every other assertion in this
   // file uses, and pins that a served-width pack moves every projection of
-  // every layer through the extension's own instance. The shape ladder
-  // quantizes this pack to the batch length the first pack already ran, so
-  // every (batch, m, k) plan is installed by then: the settled==5 assertion
-  // lives on the first tuned forward, and this forward grades the ladder's
-  // persistence - zero new resolutions, every dispatch a plan-cache hit.
-  // Stubbing the tuned attempt out of `LaunchProjection` fails this
-  // assertion: that is the removal proof for the route.
+  // every layer through the extension's own instance: the five (m, k) shapes
+  // the seven projections share settle once at this pack's batch length and
+  // every remaining dispatch replays an installed plan. Stubbing the tuned
+  // attempt out of `LaunchProjection` fails this assertion: that is the
+  // removal proof for the route.
   {
     std::string long_body;
     for (int repeat = 0; repeat < 40; ++repeat) {
@@ -391,7 +389,9 @@ int main(int argc, char** argv) {
     const std::uint64_t settled_delta = after.heuristic_resolutions -
                                        before.heuristic_resolutions +
                                        after.shape_reuses -
-                                       before.shape_reuses;
+                                       before.shape_reuses +
+                                       after.database_replays -
+                                       before.database_replays;
     const std::uint64_t served_delta = dispatch_delta - settled_delta;
     std::cout << "tuned route wide pack: rows=" << pack_rows
               << " dispatches=" << dispatch_delta
@@ -400,16 +400,16 @@ int main(int argc, char** argv) {
     Check(dispatch_delta == projections_per_forward,
           "a served-width pack must dispatch every packed projection of "
           "every layer through the tuned route");
-    // Seven projections share five distinct (m, k) shapes, and the shape
-    // ladder quantizes this pack to the batch length the pack above already
-    // ran, so every (batch, m, k) plan is installed: the ladder's point is
-    // that plans repeat across fused batches instead of resolving per call.
-    // The settling of the five shapes is graded on the first tuned forward;
-    // this forward grades the persistence half: zero new resolutions and
-    // every dispatch a plan-cache hit.
-    Check(settled_delta == 0,
-          "the ladder repeats the first pack's batch length, so this forward "
-          "resolves nothing new - every dispatch must be a plan-cache hit");
+    // Seven projections share five distinct (m, k) shapes, and this pack's
+    // quantized batch length is new to the process, so exactly five plans
+    // settle - from the plan database, the memo, or a heuristic search, the
+    // source named by the settled= line - and every remaining dispatch at
+    // that batch length is a plan-cache hit. The same five-shape contract is
+    // graded on the first tuned forward at its own ladder length.
+    Check(settled_delta == 5,
+          "the seven projections share exactly five (m, k) shapes, each "
+          "settling once at this pack's batch length (heuristic, plan "
+          "database, or memo)");
     const std::uint64_t cache_hits_delta =
         after.cache_hits - before.cache_hits;
     Check(cache_hits_delta == dispatch_delta - settled_delta &&
