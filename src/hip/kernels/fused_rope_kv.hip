@@ -108,8 +108,10 @@ __launch_bounds__(256, 4) __global__ void BatchedFusedQKNormRoPEKvWriteKernel(
           static_cast<float>(2 * p) / static_cast<float>(rotary_dim);
       const float inv_freq = 1.0F / powf(rope_theta, exponent);
       const float angle = static_cast<float>(rope_pos) * inv_freq;
-      const float cos_val = cosf(angle);
-      const float sin_val = sinf(angle);
+      // One range reduction per angle: sincosf produces the same bits as
+      // cosf and sinf computed separately.
+      float cos_val, sin_val;
+      sincosf(angle, &sin_val, &cos_val);
       q_out[head_base + p] = (q0 * cos_val) - (q1 * sin_val);
       q_out[head_base + p + half_rot] = (q0 * sin_val) + (q1 * cos_val);
     }
@@ -167,8 +169,10 @@ __launch_bounds__(256, 4) __global__ void BatchedFusedQKNormRoPEKvWriteKernel(
         static_cast<float>(2 * p) / static_cast<float>(rotary_dim);
     const float inv_freq = 1.0F / powf(rope_theta, exponent);
     const float angle = static_cast<float>(rope_pos) * inv_freq;
-    const float cos_val = cosf(angle);
-    const float sin_val = sinf(angle);
+    // One range reduction per angle: sincosf produces the same bits as
+    // cosf and sinf computed separately.
+    float cos_val, sin_val;
+    sincosf(angle, &sin_val, &cos_val);
     const float k0_rot = (k0 * cos_val) - (k1 * sin_val);
     const float k1_rot = (k0 * sin_val) + (k1 * cos_val);
     k_out[head_base + p] = k0_rot;
