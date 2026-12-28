@@ -7,11 +7,13 @@
 // stay in the host. Vendored rather than thunked because it sits on the score
 // path (once per layer, attention output into the BF16 staging row): a silent
 // rounding-mode change upstream would move scores with no API break to
-// catch it.
+// catch it. The conversion body is an extension-owned divergence: a
+// branch-free round-to-nearest-even fold with a NaN fix-up select.
 #include <hip/hip_bfloat16.h>
 #include <hip/hip_runtime.h>
 
 #include <cstddef>
+#include <cstdint>
 
 #include "src/hip/kernels/ops.hpp"
 
@@ -22,7 +24,18 @@ __global__ void FloatToBfloat16Kernel(const float* __restrict__ in,
                                       std::size_t num_elements) {
   const std::size_t idx = (blockIdx.x * blockDim.x) + threadIdx.x;
   if (idx < num_elements) {
-    out[idx] = hip_bfloat16(in[idx]);
+    const std::uint32_t u = __float_as_uint(in[idx]);
+    // Round-to-nearest-even mantissa fold; the select (a branch the
+    // compiler is told to lay out branch-free) only fires where a fp32
+    // NaN would truncate to a bf16 infinity, forcing the quiet-NaN bit.
+    // Finite values take the identical rounding the hardware cvt applies.
+    const std::uint32_t rounded = (u + 0x7fffu + ((u >> 16) & 1u)) >> 16;
+    const std::uint32_t bits =
+        __builtin_unpredictable((u & 0x7fffffffu) > 0x7f800000u)
+            ? ((u >> 16) | 0x40u)
+            : rounded;
+    *reinterpret_cast<std::uint16_t*>(&out[idx]) =
+        static_cast<std::uint16_t>(bits);
   }
 }
 
