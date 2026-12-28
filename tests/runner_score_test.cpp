@@ -268,17 +268,27 @@ int main(int argc, char** argv) {
 
     // The first tuned forward in the process settles the five distinct
     // (m, k) shapes the seven projections share (q 4096x2560, k+v 1024x2560,
-    // o 2560x4096, gate+up 9728x2560, down 2560x9728) - heuristic on first
-    // sight, memo replay afterwards - and the shape ladder installs plans at
-    // its quantized batch length so later fused batches repeat them.
+    // o 2560x4096, gate+up 9728x2560, down 2560x9728) - each shape exactly
+    // once, from whichever source names it: a heuristic search, the plan
+    // database, or the in-process memo. The shape ladder then installs plans
+    // at the quantized batch length so later fused batches repeat them.
     const auto tuned_after = reranker::RerankTunedGemmCounters(*scorer);
     const std::uint64_t first_settled =
         tuned_after.heuristic_resolutions - tuned_before.heuristic_resolutions +
-        tuned_after.shape_reuses - tuned_before.shape_reuses;
-    std::cout << "tuned route first pack: settled=" << first_settled << '\n';
+        tuned_after.shape_reuses - tuned_before.shape_reuses +
+        tuned_after.database_replays - tuned_before.database_replays;
+    std::cout << "tuned route first pack: settled=" << first_settled
+              << " (heuristic="
+              << tuned_after.heuristic_resolutions -
+                     tuned_before.heuristic_resolutions
+              << " database=" << tuned_after.database_replays -
+                     tuned_before.database_replays
+              << " memo=" << tuned_after.shape_reuses -
+                     tuned_before.shape_reuses
+              << ")\n";
     Check(first_settled == 5,
           "the seven projections share exactly five (m, k) shapes, each "
-          "settling once (heuristic first sight, memo replay afterwards)");
+          "settling once (heuristic, plan database, or memo)");
 
     // Rank parity against the same documents scored one at a time: the
     // separation this model shows on a relevant/irrelevant corpus is large,
