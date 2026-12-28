@@ -219,7 +219,7 @@ int main() {
         "batch 1 must stay on hipBLAS");
   Check(!gemm.Run(device.a, device.x, device.y, batch, 512, k, k),
         "m below 1024 must stay on hipBLAS");
-  Check(!gemm.Run(device.a, device.x, device.y, batch, m, 512),
+  Check(!gemm.Run(device.a, device.x, device.y, batch, m, 512, 512),
         "k below 1024 must stay on hipBLAS");
   const auto after_refusals = gemm.counters();
   Check(before_refusals.dispatches == after_refusals.dispatches &&
