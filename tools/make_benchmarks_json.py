@@ -18,7 +18,9 @@ JSON file per cell into --raw-dir; the generator refuses anything else):
                             "revision": "<40-hex>"} },   # subject only
     "host": { "id": str, "fields": { <host fingerprint scalars, incl
               "gpuArchitecture": "gfx1151", "platform": "Strix Halo"> } },
-    "diagnostics"?: { <anything: p50_ms, peak_power_w, ...> }  # ignored here
+    "diagnostics"?: { <anything: p50_ms, peak_power_w, rank_order_identical,
+                       top_k_agreement, ...> }  # the rank gate on requests cells
+                                               # surfaces in run notes; rest ignored
     "notes"?: [str],                                           # appended to run notes
     "diagnostic"?: true          # smoke/diagnostic stamp: such a cell refuses the batch
   }
@@ -237,7 +239,35 @@ def load_cells(raw_dir):
     return cells, parity_records, runs, hosts
 
 
+def rank_axis_notes(cells, runs):
+    """Surface the harness rank gate (owner F-12: rank_order_identical +
+    top_k_agreement) on each engine's requests run. Tri-state like the
+    harness: a verdict when every cell measured one, 'unmeasured' when not."""
+    by_run = {}
+    for _name, record in cells:
+        if record["suite"] == "requests":
+            by_run.setdefault(record["run"]["id"], []).append(
+                record.get("diagnostics") or {})
+    for run_id, diags in sorted(by_run.items()):
+        verdicts = [d.get("rank_order_identical") for d in diags]
+        agreements = [a for d in diags for a in
+                      (d["top_k_agreement"] if isinstance(d.get("top_k_agreement"), list)
+                       else [d["top_k_agreement"]] if d.get("top_k_agreement") is not None
+                       else [])]
+        if verdicts and all(v is not None for v in verdicts):
+            note = ("rank axis: rank_order_identical="
+                    + ("true" if all(verdicts) else "false")
+                    + (f", top_k_agreement={round(sum(agreements) / len(agreements), 6)}"
+                       if agreements else "")
+                    + f" ({len(diags)} requests cells vs the captured reference)")
+        else:
+            note = (f"rank axis: unmeasured ({len(diags)} requests cells; no rank "
+                    f"verdict for these corpus bytes - reference unset or sha-mismatched)")
+        runs[run_id].setdefault("notes", []).append(note)
+
+
 def build_document(cells, parity_records, runs, hosts):
+    rank_axis_notes(cells, runs)
     for run_id, run in runs.items():
         if not run["notes"]:
             run.pop("notes")

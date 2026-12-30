@@ -249,6 +249,45 @@ class SchemaIdWhitelist(unittest.TestCase):
         self.assertIn("skip", result.stderr)
 
 
+class RankAxisCarried(unittest.TestCase):
+    """The harness gates each requests cell against the captured reference
+    (rank_order_identical + top_k_agreement, owner F-12). The assembled
+    document must surface that axis on the engine's requests run, tri-state
+    like the harness: populated when measured, named unmeasured when null."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.raw = os.path.join(self.tmp.name, "cells")
+        os.makedirs(self.raw)
+        self.out = os.path.join(self.tmp.name, "benchmarks.json")
+
+    def generate(self, rank, agree):
+        cells = full_cell_set()
+        for record in cells:
+            if record.get("suite") == "requests":
+                record["diagnostics"] = {"measured": True,
+                                         "rank_order_identical": rank,
+                                         "top_k_agreement": agree}
+        write_cells(self.raw, cells)
+        result = run_tool(["--raw-dir", self.raw, "--out", self.out])
+        assert result.returncode == 0, result.stdout + result.stderr
+        with open(self.out, encoding="utf-8") as handle:
+            doc = json.load(handle)
+        return "\n".join(doc["runs"]["gufo-2026-12-30-req"].get("notes", []))
+
+    def test_populated_rank_axis_lands_in_the_requests_run_notes(self):
+        notes = self.generate(True, [1.0, 1.0])
+        self.assertIn("rank axis", notes)
+        self.assertIn("rank_order_identical=true", notes)
+        self.assertIn("top_k_agreement=1.0", notes)
+
+    def test_null_rank_axis_is_reported_unmeasured(self):
+        notes = self.generate(None, None)
+        self.assertIn("rank axis", notes)
+        self.assertIn("unmeasured", notes)
+
+
 class KnockOneValueOut(unittest.TestCase):
     """Each test invalidates exactly one field of the happy fixture and the
     generator refuses the batch naming the offending file."""
