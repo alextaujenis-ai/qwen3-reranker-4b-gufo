@@ -14,9 +14,13 @@
 namespace gufo::qwen3_reranker {
 
 // Longest assembled per-document sequence: frame + instruction + query +
-// document + generation tail. This is a property of the checkpoint's context
-// window, so it lives with the model, not with a transport.
-inline constexpr std::size_t kMaxRerankSequenceTokens = 8192;
+// document + generation tail. It lives with the model, not with a transport.
+// 8320 = 65 x 128 admits a full 8192-token document plus the 48-token frame
+// (pinned by the runner tests) without truncation, and is a `kRerankPackShapeStep`
+// rung so packs above 8192 rows still quantize. The batched attention route
+// hard-caps a packed score row at 16128 keys (`kBatchedAttentionLdsScoreLimit`),
+// which is the ceiling's headroom and the floor of any future widening.
+inline constexpr std::size_t kMaxRerankSequenceTokens = 8320;
 
 // ---------------------------------------------------------------------------
 // Length policy

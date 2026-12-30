@@ -78,7 +78,7 @@
             "providers": [
                 "qwen3-reranker-4b"
             ],
-            "help": "Token cap per framed document (default 8192); the document body is right-trimmed so the answer position keeps the last position."
+            "help": "Token cap per framed document (default 8320: a full 8192-token document plus the 48-token frame); the document body is right-trimmed so the answer position keeps the last position."
         },
         {
             "name": "--max-batch-tokens",
@@ -89,7 +89,7 @@
             "providers": [
                 "qwen3-reranker-4b"
             ],
-            "help": "Token budget for one fused forward (default and ceiling 8192, the checkpoint's context window); documents pack under it, so a smaller value means more, narrower forwards. A larger value is clamped to 8192."
+            "help": "Token budget for one fused forward (default and ceiling 8320, one ladder rung above the checkpoint's 8192-token window); documents pack under it, so a smaller value means more, narrower forwards. A larger value is clamped to 8320."
         }
     ],
     "targets": {

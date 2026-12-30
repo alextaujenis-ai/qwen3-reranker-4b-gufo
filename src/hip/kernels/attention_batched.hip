@@ -306,8 +306,8 @@ void LaunchBatchedAttention(const float* q, [[maybe_unused]] const float* k,
         "fused QK-norm + RoPE launch is the only writer");
   // Upstream hands an unpacked over-budget batch to core's online decode
   // attention. This extension links no such launcher, and the pack plan caps a
-  // forward at 8192 rows - inside the LDS limit - so arriving here has already
-  // broken that contract. Refuse rather than pick a wider route.
+  // forward at `kRerankPackMaxRows` rows - inside the LDS limit - so arriving
+  // here has already broken that contract. Refuse rather than pick a wider route.
   if (online)
     throw std::invalid_argument(
         "a batch with no document window and a score row past the " +
