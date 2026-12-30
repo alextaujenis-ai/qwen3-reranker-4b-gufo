@@ -110,6 +110,30 @@ int main() {
     Check(packs[0].max_window == 900, "max_window is wrong at the default budget");
   }
 
+  // The cert length sweep scores an 8192-token document whole: a body of
+  // 8192 plus the 48-token frame (pinned by the runner tests) is 8240 rows
+  // and must plan into one pack at the default budget, not throw.
+  {
+    const std::vector<std::size_t> sweep{8192 + 48};
+    const std::vector<pack::RerankPack> packs = pack::PlanRerankPacks(sweep);
+    Check(packs.size() == 1,
+          "an 8240-row document did not plan into one pack");
+    Check(packs[0].rows() == 8240,
+          "the pack of a single 8240-row document has the wrong rows");
+  }
+
+  // The ceiling boundary stays a contract violation: one row above
+  // `kRerankPackMaxRows` is refused, not silently packed.
+  {
+    bool refused = false;
+    try {
+      (void)pack::PlanRerankPacks({pack::kRerankPackMaxRows + 1});
+    } catch (const std::invalid_argument&) {
+      refused = true;
+    }
+    Check(refused, "a document one row above the pack ceiling was not refused");
+  }
+
   // A document longer than the budget is a contract violation, not a silent
   // oversize pack: the service caps every sequence below the budget already.
   {
@@ -204,6 +228,10 @@ int main() {
           "a full pack escaped the device ceiling");
     Check(pack::QuantizedPackRows(8000, pack::kRerankPackMaxRows) == 8064,
           "8000 rows did not land on the next step up");
+    // The ceiling sits one rung above 8192 so the length sweep's framed
+    // 8192-token document still quantizes instead of running raw.
+    Check(pack::QuantizedPackRows(8200, pack::kRerankPackMaxRows) == 8320,
+          "8200 rows did not round to the 8320 ladder rung");
     Check(pack::QuantizedPackRows(8000, 8050) == 8000,
           "padding crossed the operator's forward budget");
     Check(pack::QuantizedPackRows(500, 400) == 500,

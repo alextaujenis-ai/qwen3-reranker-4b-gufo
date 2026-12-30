@@ -13,6 +13,9 @@ using gufo::qwen3_reranker::FitSequence;
 using gufo::qwen3_reranker::KeptBodyTokens;
 using gufo::qwen3_reranker::SequenceFit;
 
+// The shipped per-sequence ceiling, as the cert length sweep sees it.
+constexpr std::size_t kCeiling = gufo::qwen3_reranker::kMaxRerankSequenceTokens;
+
 int failures = 0;
 
 void Check(bool condition, const char* what) {
@@ -57,6 +60,16 @@ int main() {
         "a cap at the frame length scores the frame alone");
   Check(FitSequence(0, kFrame, kCap).kept == kFrame,
         "an empty body still carries the frame");
+
+  // The cert length sweep: an 8192-token body arrives with the 48-token
+  // frame and must be scored whole - the shipped ceiling admits the full
+  // document, so nothing truncates and nothing drops.
+  Check(kCeiling >= 8192 + kFrame,
+        "the shipped ceiling truncates an 8192-token document");
+  const SequenceFit sweep = FitSequence(8192, kFrame, kCeiling);
+  Check(!sweep.truncated(), "an 8192-token document truncates at the ceiling");
+  Check(sweep.dropped() == 0, "an 8192-token document drops tokens");
+  Check(sweep.kept == 8192 + kFrame, "the framed sweep document is not whole");
 
   if (failures != 0) {
     std::printf("FAILED %d length policy checks\n", failures);
