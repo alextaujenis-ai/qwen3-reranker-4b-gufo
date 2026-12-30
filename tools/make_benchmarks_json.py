@@ -27,7 +27,9 @@ JSON file per cell into --raw-dir; the generator refuses anything else):
             "spearman": num, "rank_flips": int, "agreement_pct": num,
             "margin_mean": num, "margin_p99": num}
 
-Discriminator: "kind" == "parity", else a cell (must carry "suite").
+Discriminator: "kind" == "parity", else a cell (must carry "suite"). Only this
+schema id ingests: any other (or absent) schema in the raw dir prints a skip
+notice and stays out, so build/manifest sidecars can share the directory.
 Cells sharing a run.id must agree on every run field; cells sharing a
 host.id must agree on every host field (idempotent re-runs, conflicts
 refused). Output is deterministic: cells sorted by file name, results by
@@ -207,6 +209,13 @@ def load_cells(raw_dir):
             record = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as error:
             raise CellError(path.name, str(error))
+        found_schema = record.get("schema") if isinstance(record, dict) else None
+        if found_schema != SCHEMA:
+            # Whitelist by schema id: only raw cells (and parity records, which
+            # carry it too) ingest. Anything else is a sidecar - skipped loudly.
+            print(f"skip {path.name}: schema {found_schema!r} is not {SCHEMA!r}",
+                  file=sys.stderr)
+            continue
         if record.get("diagnostic"):
             diagnostic_files.append(path.name)
             continue

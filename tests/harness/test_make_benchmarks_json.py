@@ -211,6 +211,44 @@ class SidecarArtifactsSkipped(unittest.TestCase):
         self.assertTrue(os.path.exists(out))
 
 
+class SchemaIdWhitelist(unittest.TestCase):
+    """Only schema v060-raw-cell/1 ingests. Any other JSON in the raw dir is a
+    sidecar (build.json, manifests): skipped with a printed notice, never
+    silently, and never ingested as a cell."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.raw = os.path.join(self.tmp.name, "cells")
+        os.makedirs(self.raw)
+        self.out = os.path.join(self.tmp.name, "benchmarks.json")
+
+    def test_foreign_and_missing_schema_sidecars_skip_with_notice(self):
+        write_cells(self.raw, full_cell_set())
+        with open(os.path.join(self.raw, "build.json"), "w") as handle:
+            json.dump({"measured": True, "binary_sha256": "f3298c94294bc152"}, handle)
+        with open(os.path.join(self.raw, "manifest.json"), "w") as handle:
+            json.dump({"schema": "v060-run-manifest/1", "session": "cert-x"}, handle)
+        result = run_tool(["--raw-dir", self.raw, "--out", self.out])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(os.path.exists(self.out))
+        self.assertIn("skip build.json", result.stderr)
+        self.assertIn("skip manifest.json", result.stderr)
+
+    def test_foreign_schema_parity_is_skipped_not_ingested(self):
+        cells = full_cell_set()
+        odd = dict(cells[-1])  # the parity record, but with a foreign schema id
+        odd["schema"] = "v060-parity/1"
+        cells[-1] = odd
+        write_cells(self.raw, cells)
+        result = run_tool(["--raw-dir", self.raw, "--out", self.out])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with open(self.out, encoding="utf-8") as handle:
+            doc = json.load(handle)
+        self.assertNotIn("notes", doc["model"])
+        self.assertIn("skip", result.stderr)
+
+
 class KnockOneValueOut(unittest.TestCase):
     """Each test invalidates exactly one field of the happy fixture and the
     generator refuses the batch naming the offending file."""
