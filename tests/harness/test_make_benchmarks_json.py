@@ -298,6 +298,57 @@ class KnockOneValueOut(unittest.TestCase):
         self.assert_refused(result, "parity")
 
 
+class DiagnosticCellsRefused(unittest.TestCase):
+    """Smoke/diagnostic checkpoints carry top-level "diagnostic": true. A cert
+    assembly pointed at a smoke session dir must refuse loudly, naming every
+    offending file, and write nothing."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.raw = os.path.join(self.tmp.name, "cells")
+        os.makedirs(self.raw)
+        self.out = os.path.join(self.tmp.name, "benchmarks.json")
+
+    def test_diagnostic_cell_refuses_the_batch_naming_the_file(self):
+        cells = full_cell_set()
+        cells[0]["diagnostic"] = True
+        write_cells(self.raw, cells)
+        result = run_tool(["--raw-dir", self.raw, "--out", self.out])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("diagnostic", result.stderr)
+        self.assertIn("00-gufo-requests-0.json", result.stderr)
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_every_diagnostic_file_is_listed_in_the_refusal(self):
+        cells = full_cell_set()
+        cells[0]["diagnostic"] = True
+        cells[1]["diagnostic"] = True
+        write_cells(self.raw, cells)
+        result = run_tool(["--raw-dir", self.raw, "--out", self.out])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("00-gufo-requests-0.json", result.stderr)
+        self.assertIn("01-llama.cpp-requests-1.json", result.stderr)
+
+
+class ValidatorGatesTheWrittenFile(unittest.TestCase):
+    """--validate must gate the file that lands on disk: a document the pinned
+    validator refuses leaves no output behind (write temp, validate, move)."""
+
+    def test_failed_validation_writes_no_output(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        raw = os.path.join(tmp.name, "cells")
+        os.makedirs(raw)
+        # A grid without the memory suite generates cleanly but the validator
+        # requires it: the refusal must happen before anything is written.
+        write_cells(raw, [c for c in full_cell_set() if c.get("suite") != "memory"])
+        out = os.path.join(tmp.name, "benchmarks.json")
+        result = run_tool(["--raw-dir", raw, "--out", out, "--validate"])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertFalse(os.path.exists(out), "validator-refused document was written anyway")
+
+
 class ValidatorGate(unittest.TestCase):
     """The pinned upstream validator runs on the generated file, offline, and
     the gate's exit code is the build's exit code."""

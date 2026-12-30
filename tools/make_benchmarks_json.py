@@ -19,7 +19,8 @@ JSON file per cell into --raw-dir; the generator refuses anything else):
     "host": { "id": str, "fields": { <host fingerprint scalars, incl
               "gpuArchitecture": "gfx1151", "platform": "Strix Halo"> } },
     "diagnostics"?: { <anything: p50_ms, peak_power_w, ...> }  # ignored here
-    "notes"?: [str]                                            # appended to run notes
+    "notes"?: [str],                                           # appended to run notes
+    "diagnostic"?: true          # smoke/diagnostic stamp: such a cell refuses the batch
   }
 
   parity = {"schema": "v060-raw-cell/1", "kind": "parity", "date": str,
@@ -196,6 +197,7 @@ def merge(target, incoming, filename, what, key):
 
 def load_cells(raw_dir):
     cells, parity_records, runs, hosts = [], [], {}, {}
+    diagnostic_files = []
     for path in sorted(Path(raw_dir).iterdir()):
         if path.suffix != ".json":
             continue
@@ -205,6 +207,9 @@ def load_cells(raw_dir):
             record = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as error:
             raise CellError(path.name, str(error))
+        if record.get("diagnostic"):
+            diagnostic_files.append(path.name)
+            continue
         if record.get("kind") == "parity":
             check_parity(record, path.name)
             parity_records.append(record)
@@ -217,6 +222,9 @@ def load_cells(raw_dir):
         run["notes"] = list(run["notes"]) + list(record.get("notes", []))
         merge(runs, run, path.name, "run", record["run"]["id"])
         merge(hosts, record["host"]["fields"], path.name, "host", record["host"]["id"])
+    if diagnostic_files:
+        raise CellError("<batch>", "diagnostic cells cannot enter a cert assembly: "
+                        + ", ".join(diagnostic_files))
     return cells, parity_records, runs, hosts
 
 
@@ -302,13 +310,20 @@ def main(argv=None):
     except CellError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    Path(args.out).write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n",
-                              encoding="utf-8")
+    # Write, gate, then move: a validator-refused document never lands at --out.
+    out_path = Path(args.out)
+    staged = out_path.with_name(out_path.name + ".staged")
+    staged.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n",
+                      encoding="utf-8")
+    try:
+        if args.validate and not validate(staged):
+            return 1
+        os.replace(staged, out_path)
+    finally:
+        staged.unlink(missing_ok=True)
     rows = sum(len(s["results"]) for s in document["suites"])
     print(f"wrote {args.out}: {len(cells)} cells, {rows} results, "
           f"{len(runs)} runs, {len(hosts)} hosts")
-    if args.validate:
-        return 0 if validate(args.out) else 1
     return 0
 
 
