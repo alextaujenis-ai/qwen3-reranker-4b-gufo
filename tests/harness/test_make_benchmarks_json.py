@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""Tests for tools/make_benchmarks_json.py: raw cert cells -> docs/benchmarks.json.
+
+Raw cells follow schema v060-raw-cell/1 (frozen in the generator docstring and
+acknowledged by the cert-playbook lane on the channel). The generator validates
+every cell, assembles the gufo-benchmarks/2 document, and gates it through the
+pinned upstream validator (wave1/upstream-validator) via registry.py
+--gufo-dir, offline.
+
+Values here are test fixtures only — mock data lives in tests/, never in the
+shipped file. Run: python3 -m unittest discover -s tests/harness
+"""
+import copy
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+TOOL = os.path.join(ROOT, "tools", "make_benchmarks_json.py")
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import viz_common  # noqa: E402
+
+REV40 = "c4233ac27d8b900cc17b463567a9c1f146a1e072"
+HOST_FIELDS = {
+    "cpuModel": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+    "gpuArchitecture": "gfx1151",
+    "gpuName": "AMD Radeon 8060S Graphics",
+    "memoryTotalBytes": 132569010176,
+    "rocmVersion": "10.1.0",
+    "osName": "Linux",
+    "kernelRelease": "7.0.0-44-generic",
+    "platform": "Strix Halo",
+}
+
+
+def cell(engine, suite, params, metrics, run_id, host_id, version, **extra):
+    record = {"schema": "v060-raw-cell/1", "engine": engine, "suite": suite,
+              "params": params, "metrics": metrics,
+              "run": {"id": run_id, "engine": engine, "version": version,
+                      "date": "2026-12-30", "host": host_id},
+              "host": {"id": host_id, "fields": dict(HOST_FIELDS)}}
+    if engine == "gufo":
+        record["run"]["extension"] = {"name": "qwen3_reranker_4b",
+                                      "version": "0.6.0", "revision": REV40}
+    record.update(extra)
+    return record
+
+
+def requests_cell(engine, host_id, version, documents, concurrency, tok_s, wall_s):
+    return cell(engine, "requests", {"documents": documents, "concurrency": concurrency},
+                {"wall_s": {"value": wall_s, "digits": 4},
+                 "input_tok_s": {"value": tok_s, "digits": 1}},
+                f"{engine}-2026-12-30-req", host_id, version)
+
+
+def full_cell_set():
+    """One complete cert matrix: requests 2x2 grid both engines, length sweep
+    2 rungs both engines, loading both, memory both workloads both engines,
+    plus the parity record."""
+    cells = []
+    grid = {(16, 1): (7583.5, 0.2128), (16, 8): (8458.7, 1.4924),
+            (40, 1): (2949.7, 14.497), (40, 8): (3449.6, 39.8)}
+    for (documents, concurrency), (tok_s, wall_s) in grid.items():
+        cells.append(requests_cell("gufo", "strix-halo-a", REV40, documents, concurrency, tok_s, wall_s))
+        cells.append(requests_cell("llama.cpp", "strix-halo-b", "b13368-7b923e60",
+                                   documents, concurrency, tok_s / 7, wall_s * 7))
+    for tokens, tok_s in ((2048, 7583.5), (131072, 488.4)):
+        cells.append(cell("gufo", "requests-length", {"input_tokens": tokens},
+                          {"wall_s": {"value": 0.3, "digits": 4},
+                           "input_tok_s": {"value": tok_s, "digits": 1}},
+                          "gufo-2026-12-30-len", "strix-halo-a", REV40))
+        cells.append(cell("llama.cpp", "requests-length", {"input_tokens": tokens},
+                          {"wall_s": {"value": 2.1, "digits": 4},
+                           "input_tok_s": {"value": 1105, "digits": 1}},
+                          "llama.cpp-2026-12-30-len", "strix-halo-b", "b13368-7b923e60"))
+    for engine, host_id, version, seconds in (("gufo", "strix-halo-a", REV40, 14.3),
+                                              ("llama.cpp", "strix-halo-b", "b13368-7b923e60", 105.0)):
+        cells.append(cell(engine, "loading", {"model_variant": "default"},
+                          {"load_ready_s": {"value": seconds, "digits": 1}},
+                          f"{engine}-2026-12-30-load", host_id, version))
+    for engine, host_id, version in (("gufo", "strix-halo-a", REV40),
+                                     ("llama.cpp", "strix-halo-b", "b13368-7b923e60")):
+        for workload, gib in (("16 documents", 10.29), ("40 documents", 11.5)):
+            scale = 1.0 if engine == "gufo" else 0.84
+            cells.append(cell(engine, "memory", {"workload": workload},
+                              {"peak_device_memory_bytes":
+                               {"value": round(11047567360 * gib / 11.5 * scale)}},
+                              f"{engine}-2026-12-30-mem", host_id, version))
+    cells.append({"schema": "v060-raw-cell/1", "kind": "parity", "date": "2026-12-30",
+                  "spearman": 1.0, "rank_flips": 0, "agreement_pct": 100,
+                  "margin_mean": 0.0106, "margin_p99": 0.0293})
+    return cells
+
+
+def write_cells(directory, cells):
+    for index, record in enumerate(cells):
+        name = record.get("kind") or f"{record['engine']}-{record['suite']}-{index}"
+        name = (f"{index:02d}-{re.sub(r'[^A-Za-z0-9._-]', '_', str(name))}.json")
+        with open(os.path.join(directory, name), "w", encoding="utf-8") as handle:
+            json.dump(record, handle)
+
+
+def run_tool(args):
+    return subprocess.run([sys.executable, TOOL, *args],
+                          capture_output=True, text=True)
+
+
+class GenerateFromFullMatrix(unittest.TestCase):
+    """The whole grid in -> a complete, well-shaped document out."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.raw = os.path.join(cls.tmp.name, "cells")
+        os.makedirs(cls.raw)
+        write_cells(cls.raw, full_cell_set())
+        cls.out = os.path.join(cls.tmp.name, "benchmarks.json")
+        result = run_tool(["--raw-dir", cls.raw, "--out", cls.out])
+        assert result.returncode == 0, result.stderr
+        with open(cls.out, encoding="utf-8") as handle:
+            cls.doc = json.load(handle)
+
+    def test_document_shape(self):
+        self.assertEqual(self.doc["schema"], "gufo-benchmarks/2")
+        self.assertEqual(sorted(self.doc),
+                         ["engines", "hosts", "model", "runs", "schema", "suites"])
+        self.assertNotIn("sources", self.doc["model"])
+        self.assertNotIn("highlights", self.doc["model"])
+
+    def test_suite_order_axes_and_compare(self):
+        suites = {s["id"]: s for s in self.doc["suites"]}
+        self.assertEqual([s["id"] for s in self.doc["suites"]],
+                         ["requests", "requests-length", "loading", "memory"])
+        self.assertEqual(suites["requests"]["axes"], ["documents", "concurrency"])
+        self.assertEqual(suites["requests-length"]["axes"], ["input_tokens"])
+        self.assertEqual(suites["loading"]["axes"], ["model_variant"])
+        self.assertEqual(suites["memory"]["axes"], ["workload"])
+        for suite in self.doc["suites"]:
+            self.assertEqual(suite["compare"], "llama.cpp")
+
+    def test_runs_deduped_and_extension_verbatim(self):
+        runs = self.doc["runs"]
+        self.assertEqual(len([r for r in runs if r.startswith("gufo-")]), 4)
+        for run in runs.values():
+            if run["engine"] == "gufo":
+                self.assertEqual(run["extension"], {"name": "qwen3_reranker_4b",
+                                                    "version": "0.6.0", "revision": REV40})
+            else:
+                self.assertNotIn("extension", run)
+        llama = [r for r in runs.values() if r["engine"] == "llama.cpp"]
+        self.assertTrue(all(r["version"] == "b13368-7b923e60" for r in llama))
+
+    def test_hosts_both_strix_halo(self):
+        self.assertEqual(sorted(self.doc["hosts"]), ["strix-halo-a", "strix-halo-b"])
+        self.assertTrue(all(h["platform"] == "Strix Halo"
+                            for h in self.doc["hosts"].values()))
+
+    def test_results_cover_the_grid(self):
+        suites = {s["id"]: s for s in self.doc["suites"]}
+        self.assertEqual(len(suites["requests"]["results"]), 8)
+        self.assertEqual(len(suites["requests-length"]["results"]), 4)
+        canonical = [r for r in suites["requests"]["results"]
+                     if r["engine"] == "gufo" and r["params"] == {"documents": 40, "concurrency": 1}]
+        self.assertEqual(canonical[0]["metrics"]["input_tok_s"]["value"], 2949.7)
+        for suite in self.doc["suites"]:
+            for result in suite["results"]:
+                self.assertEqual(set(result["params"]), set(suite["axes"]))
+                if result["status"] == "measured":
+                    self.assertEqual(set(result["metrics"]), set(suite["metrics"]))
+
+    def test_parity_facts_land_in_model_notes(self):
+        notes = "\n".join(self.doc["model"]["notes"])
+        parity = viz_common.parse_parity(self.doc["model"]["notes"])
+        self.assertEqual(parity["spearman"], "1.0")
+        self.assertEqual(parity["rank_flips"], "0")
+        self.assertEqual(parity["margin_mean"], "0.0106")
+        self.assertEqual(parity["margin_p99"], "0.0293")
+        self.assertIn("Golden parity", notes)
+
+    def test_generation_is_idempotent(self):
+        with open(self.out, encoding="utf-8") as handle:
+            first = handle.read()
+        self.assertEqual(run_tool(["--raw-dir", self.raw, "--out", self.out]).returncode, 0)
+        with open(self.out, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), first)
+
+
+class KnockOneValueOut(unittest.TestCase):
+    """Each test invalidates exactly one field of the happy fixture and the
+    generator refuses the batch naming the offending file."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.raw = os.path.join(self.tmp.name, "cells")
+        os.makedirs(self.raw)
+        self.out = os.path.join(self.tmp.name, "benchmarks.json")
+
+    def generate(self, mutate):
+        cells = full_cell_set()
+        mutate(cells)
+        write_cells(self.raw, cells)
+        return run_tool(["--raw-dir", self.raw, "--out", self.out])
+
+    def assert_refused(self, result, needle):
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(needle, result.stderr)
+
+    def test_unknown_suite(self):
+        result = self.generate(lambda c: c[0].update(suite="vibes"))
+        self.assert_refused(result, "unknown suite")
+
+    def test_illegal_metric_key(self):
+        def mutate(cells):
+            cells[0]["metrics"]["tok_s"] = {"value": 1.0}
+        result = self.generate(mutate)
+        self.assert_refused(result, "tok_s")
+
+    def test_params_must_equal_axes(self):
+        def mutate(cells):
+            cells[0]["params"]["input_tokens"] = 2048
+        result = self.generate(mutate)
+        self.assert_refused(result, "params")
+
+    def test_subject_run_needs_extension_block(self):
+        def mutate(cells):
+            cells[0]["run"].pop("extension")
+        result = self.generate(mutate)
+        self.assert_refused(result, "extension")
+
+    def test_revision_must_be_full_sha(self):
+        def mutate(cells):
+            cells[0]["run"]["extension"]["revision"] = "c4233ac"
+        result = self.generate(mutate)
+        self.assert_refused(result, "revision")
+
+    def test_reference_run_must_not_carry_extension(self):
+        def mutate(cells):
+            cells[1]["run"]["extension"] = {"name": "qwen3_reranker_4b",
+                                            "version": "0.6.0", "revision": REV40}
+        result = self.generate(mutate)
+        self.assert_refused(result, "extension")
+
+    def test_conflicting_run_records(self):
+        def mutate(cells):
+            cells[1]["run"]["version"] = "b99999-abcdef01"
+        result = self.generate(mutate)
+        self.assert_refused(result, "conflicting")
+
+    def test_duplicate_engine_params_platform_row(self):
+        def mutate(cells):
+            cells.append(copy.deepcopy(cells[0]))
+        result = self.generate(mutate)
+        self.assert_refused(result, "duplicate")
+
+    def test_host_platform_must_be_strix_halo(self):
+        def mutate(cells):
+            cells[0]["host"]["fields"]["platform"] = "Gorgon Halo"
+        result = self.generate(mutate)
+        self.assert_refused(result, "platform")
+
+    def test_reference_only_file_is_refused(self):
+        def mutate(cells):
+            cells[:] = [c for c in cells if c.get("engine") != "gufo"]
+        result = self.generate(mutate)
+        self.assert_refused(result, "subject")
+
+    def test_missing_parity_fields_refused(self):
+        def mutate(cells):
+            cells[-1].pop("margin_p99")
+        result = self.generate(mutate)
+        self.assert_refused(result, "parity")
+
+
+class ValidatorGate(unittest.TestCase):
+    """The pinned upstream validator runs on the generated file, offline, and
+    the gate's exit code is the build's exit code."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.raw = os.path.join(cls.tmp.name, "cells")
+        os.makedirs(cls.raw)
+        write_cells(cls.raw, full_cell_set())
+        cls.out = os.path.join(cls.tmp.name, "benchmarks.json")
+
+    def test_generate_with_validate_passes(self):
+        result = run_tool(["--raw-dir", self.raw, "--out", self.out, "--validate"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS", result.stdout)
+
+    def test_check_only_fails_on_a_broken_document(self):
+        self.assertEqual(run_tool(["--raw-dir", self.raw, "--out", self.out]).returncode, 0)
+        with open(self.out, encoding="utf-8") as handle:
+            doc = json.load(handle)
+        del doc["suites"][3]  # drop the required memory suite
+        with open(self.out, "w", encoding="utf-8") as handle:
+            json.dump(doc, handle)
+        result = run_tool(["validate", self.out])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("memory", result.stdout + result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
