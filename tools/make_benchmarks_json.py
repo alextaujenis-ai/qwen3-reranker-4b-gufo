@@ -199,6 +199,8 @@ def load_cells(raw_dir):
     for path in sorted(Path(raw_dir).iterdir()):
         if path.suffix != ".json":
             continue
+        if path.name.endswith((".client.json", ".spec.json")):
+            continue  # cert harvest sidecars: harness client output and stamp specs
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as error:

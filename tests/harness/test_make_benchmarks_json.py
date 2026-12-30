@@ -190,6 +190,27 @@ class GenerateFromFullMatrix(unittest.TestCase):
             self.assertEqual(handle.read(), first)
 
 
+class SidecarArtifactsSkipped(unittest.TestCase):
+    """The cert harvest ships the whole cells dir: stamped cells plus
+    .client.json and .spec.json sidecars that carry no schema. The generator
+    must ignore the sidecars, not choke on them."""
+
+    def test_sidecars_are_skipped_not_rejected(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        raw = os.path.join(tmp.name, "cells")
+        os.makedirs(raw)
+        write_cells(raw, full_cell_set())
+        with open(os.path.join(raw, "00-req.client.json"), "w") as handle:
+            json.dump({"median_tok_s": 2734.0, "measured_repeats": 3}, handle)
+        with open(os.path.join(raw, "00-req.spec.json"), "w") as handle:
+            json.dump({"engine": "llama.cpp", "suite": "requests"}, handle)
+        out = os.path.join(tmp.name, "benchmarks.json")
+        result = run_tool(["--raw-dir", raw, "--out", out])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(os.path.exists(out))
+
+
 class KnockOneValueOut(unittest.TestCase):
     """Each test invalidates exactly one field of the happy fixture and the
     generator refuses the batch naming the offending file."""
