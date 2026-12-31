@@ -237,6 +237,7 @@ int main(int argc, char** argv) {
     std::string score_error;
     const std::size_t forwards_before = reranker::RerankForwardCount(*scorer);
     const std::uint64_t wmma_before = reranker::RerankWmmaLaunches(*scorer);
+    const auto tuned_before = reranker::RerankTunedGemmCounters(*scorer);
     const std::vector<reranker::RerankLogits> logits =
         scorer->ScoreRows(all_rows, &status, &score_error);
     Check(status == reranker::RunnerStatus::kOk, score_error.c_str());
@@ -264,6 +265,30 @@ int main(int argc, char** argv) {
     Check(wmma_launches == forwards * reranker::RerankLayerCount(*scorer),
           "the forward did not run one WMMA attention launch per layer - it "
           "fell back to the scalar kernel");
+
+    // The first tuned forward in the process settles the five distinct
+    // (m, k) shapes the seven projections share (q 4096x2560, k+v 1024x2560,
+    // o 2560x4096, gate+up 9728x2560, down 2560x9728) - each shape exactly
+    // once, from whichever source names it: a heuristic search, the plan
+    // database, or the in-process memo. The shape ladder then installs plans
+    // at the quantized batch length so later fused batches repeat them.
+    const auto tuned_after = reranker::RerankTunedGemmCounters(*scorer);
+    const std::uint64_t first_settled =
+        tuned_after.heuristic_resolutions - tuned_before.heuristic_resolutions +
+        tuned_after.shape_reuses - tuned_before.shape_reuses +
+        tuned_after.database_replays - tuned_before.database_replays;
+    std::cout << "tuned route first pack: settled=" << first_settled
+              << " (heuristic="
+              << tuned_after.heuristic_resolutions -
+                     tuned_before.heuristic_resolutions
+              << " database=" << tuned_after.database_replays -
+                     tuned_before.database_replays
+              << " memo=" << tuned_after.shape_reuses -
+                     tuned_before.shape_reuses
+              << ")\n";
+    Check(first_settled == 5,
+          "the seven projections share exactly five (m, k) shapes, each "
+          "settling once (heuristic, plan database, or memo)");
 
     // Rank parity against the same documents scored one at a time: the
     // separation this model shows on a relevant/irrelevant corpus is large,
@@ -314,9 +339,9 @@ int main(int argc, char** argv) {
   // This is the feature rung for the extension-owned hipBLASLt route: it
   // enters through `ScoreRows`, the same door every other assertion in this
   // file uses, and pins that a served-width pack moves every projection of
-  // every layer through the extension's own instance — seven plans settled
-  // (heuristic on first sight, memo replay at a new pack length), the other
-  // layers of the same shape served from installed plans. Stubbing the tuned
+  // every layer through the extension's own instance: the five (m, k) shapes
+  // the seven projections share settle once at this pack's batch length and
+  // every remaining dispatch replays an installed plan. Stubbing the tuned
   // attempt out of `LaunchProjection` fails this assertion: that is the
   // removal proof for the route.
   {
@@ -364,7 +389,9 @@ int main(int argc, char** argv) {
     const std::uint64_t settled_delta = after.heuristic_resolutions -
                                        before.heuristic_resolutions +
                                        after.shape_reuses -
-                                       before.shape_reuses;
+                                       before.shape_reuses +
+                                       after.database_replays -
+                                       before.database_replays;
     const std::uint64_t served_delta = dispatch_delta - settled_delta;
     std::cout << "tuned route wide pack: rows=" << pack_rows
               << " dispatches=" << dispatch_delta
@@ -373,15 +400,16 @@ int main(int argc, char** argv) {
     Check(dispatch_delta == projections_per_forward,
           "a served-width pack must dispatch every packed projection of "
           "every layer through the tuned route");
-    // Seven projections share five distinct (m, k) shapes (q 4096x2560,
-    // k+v 1024x2560, o 2560x4096, gate+up 9728x2560, down 2560x9728), so a
-    // forward that is the first tuned work in the process settles exactly
-    // five shapes and serves every remaining dispatch from the installed
-    // plan - asserted against the counter the operator greps, not against
-    // its own defining expression.
+    // Seven projections share five distinct (m, k) shapes, and this pack's
+    // quantized batch length is new to the process, so exactly five plans
+    // settle - from the plan database, the memo, or a heuristic search, the
+    // source named by the settled= line - and every remaining dispatch at
+    // that batch length is a plan-cache hit. The same five-shape contract is
+    // graded on the first tuned forward at its own ladder length.
     Check(settled_delta == 5,
           "the seven projections share exactly five (m, k) shapes, each "
-          "settling once (heuristic first sight, memo replay afterwards)");
+          "settling once at this pack's batch length (heuristic, plan "
+          "database, or memo)");
     const std::uint64_t cache_hits_delta =
         after.cache_hits - before.cache_hits;
     Check(cache_hits_delta == dispatch_delta - settled_delta &&

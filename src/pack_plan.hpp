@@ -12,7 +12,9 @@ namespace gufo::qwen3_reranker {
 /// scratch set, and the knob that decides how many documents share one weight
 /// read. Every document is already capped below it by the adapter
 /// (`kMaxRerankSequenceTokens`), so a document always fits one pack.
-inline constexpr std::size_t kRerankPackMaxRows = 8192;
+/// 16384 = 128 x 128: the certified ceiling, so a framed document up to the
+/// full ceiling packs and quantizes whole.
+inline constexpr std::size_t kRerankPackMaxRows = 16384;
 
 /// Rows one forward resolves its GEMM plans against. Every projection launch
 /// passes the pack's row count as hipBLASLt's batch dimension, and the plan
@@ -21,12 +23,12 @@ inline constexpr std::size_t kRerankPackMaxRows = 8192;
 /// resolution and installs a plan that never gets used again. A fused funnel
 /// mints a fresh total nearly every batch, so an unquantized pack both stalls on
 /// resolution and grows the plan set without bound. Rounding the row count up a
-/// fixed ladder makes the shapes repeat: at most `kRerankPackMaxRows / 128` = 64
+/// fixed ladder makes the shapes repeat: at most `kRerankPackMaxRows / 128` = 128
 /// per projection site, resolved once each over the server's life.
 ///
 /// The padding rows are real rows and cost real FLOPs, so the step is a
-/// throughput decision, not a free one: it wastes at most 127 rows, about 1.5%
-/// of a full 8192-row pack and 6% of a 2000-row one. A coarser ladder (powers of
+/// throughput decision, not a free one: it wastes at most 127 rows, about 0.8%
+/// of a full 16384-row pack and 6% of a 2000-row one. A coarser ladder (powers of
 /// two) would resolve 7 shapes instead of 64 and waste up to 2x; that trade is
 /// not worth taking.
 inline constexpr std::size_t kRerankPackShapeStep = 128;

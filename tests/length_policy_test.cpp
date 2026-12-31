@@ -13,6 +13,9 @@ using gufo::qwen3_reranker::FitSequence;
 using gufo::qwen3_reranker::KeptBodyTokens;
 using gufo::qwen3_reranker::SequenceFit;
 
+// The shipped per-sequence ceiling, as the cert length sweep sees it.
+constexpr std::size_t kCeiling = gufo::qwen3_reranker::kMaxRerankSequenceTokens;
+
 int failures = 0;
 
 void Check(bool condition, const char* what) {
@@ -57,6 +60,30 @@ int main() {
         "a cap at the frame length scores the frame alone");
   Check(FitSequence(0, kFrame, kCap).kept == kFrame,
         "an empty body still carries the frame");
+
+  // The cert length sweep: an 8192-token body arrives with the 48-token
+  // frame and must be scored whole - the shipped ceiling admits the full
+  // document, so nothing truncates and nothing drops.
+  Check(kCeiling >= 8192 + kFrame,
+        "the shipped ceiling truncates an 8192-token document");
+  const SequenceFit sweep = FitSequence(8192, kFrame, kCeiling);
+  Check(!sweep.truncated(), "an 8192-token document truncates at the ceiling");
+  Check(sweep.dropped() == 0, "an 8192-token document drops tokens");
+  Check(sweep.kept == 8192 + kFrame, "the framed sweep document is not whole");
+
+  // The cert len_8192 corpus (session cert-20261230-gufo): documents are
+  // 32,768 deterministic characters - nominal 8192 tokens - and the server
+  // rejected every framed assembly at the old 8320 ceiling (9x HTTP 400
+  // context_length_exceeded in ~40 ms, no forward started). A character-
+  // counted corpus tokenizes past its nominal length, so the ceiling must
+  // admit a nominal document with up to 2x tokenizer expansion whole:
+  // 16384 framed tokens, 128 x 128, the certified ceiling.
+  Check(kCeiling == 16384, "the per-sequence ceiling is not 16384");
+  const SequenceFit expanded = FitSequence(16384 - kFrame, kFrame, kCeiling);
+  Check(!expanded.truncated(), "a framed document at the ceiling truncates");
+  Check(expanded.kept == 16384, "a framed document at the ceiling is not whole");
+  Check(FitSequence(16384, kFrame, kCeiling).truncated(),
+        "a body past the framed ceiling is not truncated");
 
   if (failures != 0) {
     std::printf("FAILED %d length policy checks\n", failures);

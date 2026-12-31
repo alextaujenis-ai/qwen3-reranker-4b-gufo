@@ -479,7 +479,10 @@ struct TunedProjectionGemm::Impl {
 
   // Replays the remembered algorithm at a new batch length: the library
   // answers whether the algo fits the descriptors of the call being served.
-  [[nodiscard]] bool ReplayMemo(Plan& plan, const ShapeMemo& memo) {
+  // `beta` is the caller's — 1.0 on a residual-fold leg — so the support
+  // check runs against the epilogue the enqueue will actually use.
+  [[nodiscard]] bool ReplayMemo(Plan& plan, const ShapeMemo& memo,
+                                 float beta) {
     std::vector<int> indices{memo.solution_index};
     std::vector<hipblasLtMatmulHeuristicResult_t> results;
     if (hipblaslt_ext::getAlgosFromIndex(handle, indices, results) !=
@@ -492,7 +495,6 @@ struct TunedProjectionGemm::Impl {
       return false;
     }
     constexpr float alpha = 1.0F;
-    constexpr float beta = 0.0F;
     std::size_t workspace_bytes = 0;
     if (hipblaslt_ext::matmulIsAlgoSupported(
             handle, plan.operation, &alpha, plan.a_layout, plan.x_layout,
@@ -519,12 +521,20 @@ TunedProjectionGemm::~TunedProjectionGemm() = default;
 bool TunedProjectionGemm::Run(const void* a_bf16, const void* x_bf16, float* y,
                               std::size_t batch_size, std::size_t m,
                               std::size_t k, std::size_t lda,
-                              hipStream_t stream) {
+                              hipStream_t stream, const float* residual) {
   if (a_bf16 == nullptr || x_bf16 == nullptr || y == nullptr ||
       batch_size == 0 || m == 0 || k == 0 ||
       !TunesProjectionShape(batch_size, m, k)) {
     return false;
   }
+  // A non-null residual folds the add into the epilogue: C = residual,
+  // beta = 1, D = y (the caller may alias them — the o_proj/down_proj legs
+  // add into the live hidden rows). beta is a runtime scalar, so a plan
+  // resolved for one beta serves the other on the same layouts; the
+  // fp32 epilogue add is bit-identical to the separate fp32 add (probed
+  // on gfx1151 at the ladder batch lengths, odd tail included).
+  const float beta = residual != nullptr ? 1.0F : 0.0F;
+  const float* const c = residual != nullptr ? residual : y;
   std::lock_guard<std::mutex> guard(impl_->mutex);
   if (impl_->handle == nullptr || impl_->Refused(m, k)) {
     return false;
@@ -549,7 +559,7 @@ bool TunedProjectionGemm::Run(const void* a_bf16, const void* x_bf16, float* y,
     // replay pays for a heuristic search.
     bool settled_by_replay = false;
     if (memo.resolved) {
-      settled_by_replay = impl_->ReplayMemo(*resolved, memo);
+      settled_by_replay = impl_->ReplayMemo(*resolved, memo, beta);
     }
     const bool settled =
         settled_by_replay || impl_->ResolveByHeuristic(*resolved, memo);
@@ -577,10 +587,9 @@ bool TunedProjectionGemm::Run(const void* a_bf16, const void* x_bf16, float* y,
   }
 
   constexpr float alpha = 1.0F;
-  constexpr float beta = 0.0F;
   const auto status = hipblasLtMatmul(
       impl_->handle, plan->operation, &alpha, a_bf16, plan->a_layout, x_bf16,
-      plan->x_layout, &beta, y, plan->y_layout, y, plan->y_layout,
+      plan->x_layout, &beta, c, plan->y_layout, y, plan->y_layout,
       &plan->algorithm, /*workspace=*/nullptr, /*workspace_bytes=*/0, stream);
   if (status != HIPBLAS_STATUS_SUCCESS) {
     // Drop the plan and refuse the shape so a wedged kernel costs one failed

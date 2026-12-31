@@ -79,13 +79,20 @@ public:
   /// accumulation and FP32 output. `lda` is the element stride between the
   /// rows of A in device memory (row length of the uploaded buffer); the
   /// caller passes the pitch it uploaded the weights at, `k` when the
-  /// buffer is contiguous. Returns false — having computed nothing
-  /// the caller must keep — when the shape is not admitted, an operand is
-  /// null, or hipBLASLt declines the plan or fails the enqueue; the caller's
-  /// hipBLAS fall-through then owns Y.
+  /// buffer is contiguous. When `residual` is non-null the residual is
+  /// folded into the epilogue: D = A^T*X + 1.0*C with C = `residual`, and
+  /// the caller may alias it with Y (the o_proj/down_proj legs add into
+  /// the live hidden rows in place); the fp32 epilogue add is bit-identical
+  /// to the separate fp32 add it replaces (probed on gfx1151, including
+  /// non-tile-multiple batch lengths). When null the call is the plain
+  /// overwrite (beta = 0) the other five projections use. Returns false —
+  /// having computed nothing — when the shape is not admitted, an operand
+  /// is null, or hipBLASLt declines the plan or fails the enqueue; the
+  /// caller's hipBLAS fall-through then owns Y (and its own add).
   bool Run(const void* a_bf16, const void* x_bf16, float* y,
            std::size_t batch_size, std::size_t m, std::size_t k,
-           std::size_t lda, hipStream_t stream = nullptr);
+           std::size_t lda, hipStream_t stream = nullptr,
+           const float* residual = nullptr);
 
   [[nodiscard]] TunedGemmCounters counters() const;
 

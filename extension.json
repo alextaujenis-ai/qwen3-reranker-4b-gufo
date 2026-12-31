@@ -1,8 +1,8 @@
 {
     "schema": 1,
     "name": "qwen3_reranker_4b",
-    "version": "0.5.2",
-    "api_version": ">= 0.3.111",
+    "version": "0.6.0",
+    "api_version": ">= 0.3.111, < 0.3.155",
     "entry": "qwen3_reranker_4b_register",
     "registration_target": "gufo_qwen3_reranker_4b",
     "depends": [],
@@ -78,7 +78,7 @@
             "providers": [
                 "qwen3-reranker-4b"
             ],
-            "help": "Token cap per framed document (default 8192); the document body is right-trimmed so the answer position keeps the last position."
+            "help": "Token cap per framed document (default 16384: 128 x 128, a nominal 8192-token document with tokenizer expansion headroom); the document body is right-trimmed so the answer position keeps the last position."
         },
         {
             "name": "--max-batch-tokens",
@@ -89,7 +89,7 @@
             "providers": [
                 "qwen3-reranker-4b"
             ],
-            "help": "Token budget for one fused forward (default and ceiling 8192, the checkpoint's context window); documents pack under it, so a smaller value means more, narrower forwards. A larger value is clamped to 8192."
+            "help": "Token budget for one fused forward (default and ceiling 16384, 128 x 128); documents pack under it, so a smaller value means more, narrower forwards. A larger value is clamped to 16384."
         }
     ],
     "targets": {

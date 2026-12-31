@@ -20,8 +20,7 @@ back by `slot * shared`.
 A pack with fewer than two documents, or with no shared span of
 `kMinSharedPrefixRows` leading ids, leaves `shared` at zero: `row_prefix_end`
 is null on every launch and each kernel edit degenerates to the shipped
-predicate/arithmetic — byte-identical single-window behavior. Every deduped
-forward logs `dedup pack rows=... shared=...` to stderr.
+predicate/arithmetic — byte-identical single-window behavior.
 
 ## Numerics contract (honest)
 

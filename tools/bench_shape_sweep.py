@@ -48,7 +48,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 #: Ladder step and row ceiling. Single source: kRerankPackShapeStep and
 #: kRerankPackMaxRows in src/pack_plan.hpp (test-pinned; do not fork a decision).
 SHAPE_STEP = 128
-PACK_MAX_ROWS = 8192
+PACK_MAX_ROWS = 16384
 
 #: Batches in the pinned tuned DB (W4 owns this set; 8205 escaped the ladder and
 #: is in the DB as its real row count).

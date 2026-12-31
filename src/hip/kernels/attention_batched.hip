@@ -20,9 +20,11 @@
 // to a route that reads the full causal prefix). Its only divergence beyond the
 // §11 narrowing is that the `online` long-context route is a refusal, not a
 // call into core: the extension links no online-decode launcher, and the pack
-// plan caps a forward at 8192 rows (`src/pack_plan.hpp`), strictly inside the
-// 16128-key LDS limit, so the branch is unreachable from the runner. A caller
-// that reaches it anyway gets an error, never a silently different route.
+// plan caps a forward at `kRerankPackMaxRows` rows (`src/pack_plan.hpp`). A
+// score window past the 16128-key LDS limit is refused by the batched route's
+// guards, and the live wmma route serves the full ceiling, so this branch
+// still never reroutes silently. A caller that reaches it anyway gets an
+// error, never a silently different route.
 #include <hip/hip_bfloat16.h>
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
@@ -37,6 +39,7 @@
 
 namespace gufo::qwen3_reranker::hip {
 
+// LanePeer comes from ops.hpp, shared with attention_wmma.hip.
 
 __device__ __forceinline__ float4 LoadBatchedHalf4(const __half* source) {
   const auto* pairs = reinterpret_cast<const __half2*>(source);
@@ -126,9 +129,13 @@ __global__ void BatchedAttentionKernel(
             use_f16_cache ? LoadBatchedHalf4(k_p_f16 + (d * 4)) : k_p_vec[d];
         dot += (qv.x * kv.x) + (qv.y * kv.y) + (qv.z * kv.z) + (qv.w * kv.w);
       }
-      for (int offset = 16; offset > 0; offset >>= 1) {
-        dot += __shfl_xor(dot, offset);
-      }
+      // Full-warp butterfly in the same descending offset order as the
+      // __shfl_xor loop it replaces - same order, same bits.
+      dot += LanePeer<16>(dot);
+      dot += LanePeer<8>(dot);
+      dot += LanePeer<4>(dot);
+      dot += LanePeer<2>(dot);
+      dot += LanePeer<1>(dot);
       if (lane_id == 0) {
         s_scores[p] = dot * scale;
       }
@@ -301,8 +308,8 @@ void LaunchBatchedAttention(const float* q, [[maybe_unused]] const float* k,
         "fused QK-norm + RoPE launch is the only writer");
   // Upstream hands an unpacked over-budget batch to core's online decode
   // attention. This extension links no such launcher, and the pack plan caps a
-  // forward at 8192 rows - inside the LDS limit - so arriving here has already
-  // broken that contract. Refuse rather than pick a wider route.
+  // forward at `kRerankPackMaxRows` rows - inside the LDS limit - so arriving
+  // here has already broken that contract. Refuse rather than pick a wider route.
   if (online)
     throw std::invalid_argument(
         "a batch with no document window and a score row past the " +

@@ -14,8 +14,7 @@ One configuration, end to end, and it is narrow on purpose:
 | Input | Text query plus text documents | 16-document corpus: the in-tree `bench/rerank_corpus.json` is 1,612 `usage.total_tokens` per request, the certified pre-scrub bytes the throughput grid runs on are 1,641 |
 | **Concurrency** | **1-16 in-flight requests per process, with the forward serialized** | 486 of 486 requests clean and rank order correct at `--max-connections` 2/3/4/8/16 across 40 trials, quiescent device |
 
-Anything outside that table is unsupported in the honest sense: nobody has run it, so there is no
-claim to defend. A stock Gufo release is the host this extension targets: eight of the eleven
+Anything outside that table is unsupported: untested configurations carry no claims. A stock Gufo release is the host this extension targets: eight of the eleven
 launches the reranker performs are defined inside the extension (`src/hip/kernels`, namespace
 `gufo::qwen3_reranker::hip`) — the packed-document attention trio and five kernel launches ported
 verbatim from the host's files at `v0.43.0` — so the host is never asked for a symbol it does not
@@ -37,9 +36,8 @@ requirement is the host release and the extension directory, not the label.
   it.** A delimiter spelled inside `<Query>` or `<Document>` encodes as ordinary subwords, not as the
   control id its characters resemble, so both its score and `usage.total_tokens` differ from an engine
   that maps the spelling to the id. The substitution is not free in length either: the spelling costs
-  several subword ids where one control id would have stood, so a document sitting near the 8,192-token
-  ceiling can be trimmed, or refused when truncation is off, where the same bytes would otherwise have
-  scored. The corpus in `bench/` contains no such spelling, which is why
+  several subword ids where one control id would have stood, so a long document can be trimmed, or
+  refused when truncation is off, where the same bytes would otherwise have scored. The corpus in `bench/` contains no such spelling, which is why
   `53b2cc93…` and 1,612 tokens per request hold; reproduce against a corpus of your own with that
   difference in mind.
 - **Attention has two routes, and the measured build takes the matrix-core one.** The extension owns
@@ -139,12 +137,15 @@ Security issues go to the maintainer privately rather than into a public issue.
 
 Maintained by the operator of the `gfx1151` fleet that runs this extension, as the sole user of record.
 
-Version `0.4.0` is what `extension.json` declares for this tree. There is no registry entry and no
-prebuilt artifact: a source build against a stock Gufo `v0.43.0` checkout is the install route.
+Version `0.6.0` is what `extension.json` declares for this tree, and it is registered in
+`gufo-org/gufo-extension`; a source build against a stock Gufo `v0.46.0` checkout is the
+from-source route.
 
-The manifest declares the host range as `api_version: ">= 0.3.111"` — a floor, with no ceiling.
-The floor is the Extension API of the host this release is certified against: stock Gufo `v0.43.0`.
-The range carries no ceiling because the extension owns eight of the eleven
+The manifest declares the host range as `api_version: ">= 0.3.111, < 0.3.155"`.
+The floor is the Extension API of the oldest host this line is certified against; the ceiling
+tracks the API of the host the certified release runs on: stock Gufo `v0.46.0`, Extension API
+`0.3.154`.
+The range stays generous because the extension owns eight of the eleven
 launches it performs (attention trio plus five kernel ports), and the three it still takes from
 the host are bound through the public headers, so a host that changes one fails loudly at link or at module
 load rather than silently mis-scoring. Older hosts are refused: below API revision `0.3.111` the
@@ -154,11 +155,11 @@ Supported host revisions, stated as a list rather than a promise:
 
 | Host revision | Status |
 |---|---|
-| stock `v0.43.0` | **the certified host** — Extension API `0.3.111`; the served rank-order gate and the `v0.4.0` throughput grid both run on it (binary `/opt/gufo/build/v0.43.0/gufo`, sha256 `8c5204d6a8e52394…`, extension measured at `v0.4.0`), and the extension owns eight of its eleven launches, so nothing here asks the host for a non-stock symbol. Certification reaches Extension API `0.3.111` exactly — it is not a claim about any later API revision |
-| a stock release at or above `v0.43.0` (Extension API ≥ `0.3.111`) | supported by the manifest floor: rebuild, re-run the rank-order gate; the three header-forwarded launches must still match the host signatures, and the failure mode if one does not is a loud link or load error |
-| a stock release older than `v0.43.0` | **unsupported** — refused at configure by the `api_version` floor |
+| stock `v0.46.0` | **the certified host** — Extension API `0.3.154`; the served rank-order gate, the full throughput battery and the fp32 golden parity verdict all run on it (extension measured at `13d91cd9…`), and the extension owns eight of its eleven launches, so nothing here asks the host for a non-stock symbol |
+| a stock release at or above `v0.43.0` (Extension API ≥ `0.3.111`, below the `0.3.155` ceiling) | supported by the manifest range: rebuild, re-run the rank-order gate; the three header-forwarded launches must still match the host signatures, and the failure mode if one does not is a loud link or load error |
+| a stock release older than `v0.43.0`, or newer than the ceiling | **unsupported** — refused at configure by the `api_version` range |
 
-The supported-host contract is the declared `api_version` floor, an operator decision recorded as
+The supported-host contract is the declared `api_version` range, an operator decision recorded as
 closed in [ASSUMPTIONS.md](ASSUMPTIONS.md) A17.
 
 ## Obtaining help with weights

@@ -321,6 +321,16 @@ public:
   void LaunchProjection(const void* a_bf16, const void* x_bf16, float* y,
                         std::size_t rows, std::size_t m, std::size_t k);
 
+  /// The o_proj/down_proj legs: the residual add rides inside the tuned
+  /// hipBLASLt epilogue (C = `hidden` with beta = 1, D = `hidden` — the
+  /// fp32 epilogue add is bit-identical to the separate add, probed on
+  /// gfx1151). When the tuned route declines, this is exactly the old two
+  /// calls: hipBLAS writes the scratch at beta = 0, the scalar kernel adds
+  /// it into `hidden`.
+  void LaunchProjectionResidual(const void* a_bf16, const void* x_bf16,
+                                float* hidden, float* scratch,
+                                std::size_t rows, std::size_t m, std::size_t k);
+
   /// Two logits per packed document, grown for the widest pack seen so far.
   void EnsureHeadCapacity(std::size_t documents);
 
@@ -629,6 +639,19 @@ void Qwen3RerankerRunner::LaunchProjection(const void* a_bf16,
   LaunchHipblasGEMMBF16Pitched(blas_, a_bf16, x_bf16, y, rows, m, k, lda);
 }
 
+void Qwen3RerankerRunner::LaunchProjectionResidual(
+    const void* a_bf16, const void* x_bf16, float* hidden, float* scratch,
+    std::size_t rows, std::size_t m, std::size_t k) {
+  const std::size_t lda = WeightPitch(k);
+  if (tuned_->Run(a_bf16, x_bf16, hidden, rows, m, k, lda, nullptr,
+                  hidden)) {
+    return;
+  }
+  LaunchHipblasGEMMBF16Pitched(blas_, a_bf16, x_bf16, scratch, rows, m, k,
+                               lda);
+  LaunchBatchedResidualAdd(hidden, scratch, hidden, rows, m, nullptr);
+}
+
 void Qwen3RerankerRunner::ForwardPack(
     const RerankPack& pack,
     const std::vector<std::vector<std::uint32_t>>& sequences,
@@ -715,9 +738,6 @@ void Qwen3RerankerRunner::ForwardPack(
                         rows * sizeof(std::uint32_t),
                         hipMemcpyHostToDevice));
   }
-  std::fprintf(stderr,
-               "dedup pack rows=%zu shared=%zu groups=%zu segments=%zu\n",
-               real_rows, shared, dedup.groups, dedup.segments.size());
   // The kernels take null prefix arrays for a pack that did not dedup, so
   // their window arithmetic degenerates to the shipped single-window form.
   const std::uint32_t* const launch_prefixes =
@@ -781,10 +801,9 @@ void Qwen3RerankerRunner::ForwardPack(
     }
     LaunchFloatToBfloat16(scratch_.attn, scratch_.staging, rows * q_width,
                           nullptr);
-    LaunchProjection(weights.o_proj, scratch_.staging, scratch_.proj, rows,
-                     hidden, q_width);
-    LaunchBatchedResidualAdd(scratch_.hidden, scratch_.proj, scratch_.hidden,
-                             rows, hidden, nullptr);
+    LaunchProjectionResidual(weights.o_proj, scratch_.staging,
+                             scratch_.hidden, scratch_.proj, rows, hidden,
+                             q_width);
 
     LaunchBatchedRMSNorm(scratch_.hidden, gains.ffn_norm, nullptr,
                          scratch_.staging, rows, hidden, eps, nullptr);
@@ -794,10 +813,9 @@ void Qwen3RerankerRunner::ForwardPack(
                      inter, hidden);
     LaunchBatchedSwiGLUActivation(scratch_.gate, scratch_.up, nullptr,
                                   scratch_.staging, rows * inter, nullptr);
-    LaunchProjection(weights.down_proj, scratch_.staging, scratch_.proj, rows,
-                     hidden, inter);
-    LaunchBatchedResidualAdd(scratch_.hidden, scratch_.proj, scratch_.hidden,
-                             rows, hidden, nullptr);
+    LaunchProjectionResidual(weights.down_proj, scratch_.staging,
+                             scratch_.hidden, scratch_.proj, rows, hidden,
+                             inter);
   }
 
   ReportAttentionRoute(wmma_launches_before, rows);

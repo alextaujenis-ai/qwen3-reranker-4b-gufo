@@ -4,7 +4,9 @@
 // hipBLASLt with correct numbers, a new batch length replays the (m, k) memo
 // instead of searching again, a shape below the arena boundary or refused by
 // the library falls through with a false return (the caller keeps hipBLAS),
-// and the counters the operator's bench greps track those decisions exactly.
+// the residual fold (beta = 1, C == D) serves the o_proj/down_proj legs
+// bit-exactly, and the counters the operator's bench greps track those
+// decisions exactly.
 // Skips with 77 where there is no device.
 
 #include <cmath>
@@ -217,7 +219,7 @@ int main() {
         "batch 1 must stay on hipBLAS");
   Check(!gemm.Run(device.a, device.x, device.y, batch, 512, k, k),
         "m below 1024 must stay on hipBLAS");
-  Check(!gemm.Run(device.a, device.x, device.y, batch, m, 512),
+  Check(!gemm.Run(device.a, device.x, device.y, batch, m, 512, 512),
         "k below 1024 must stay on hipBLAS");
   const auto after_refusals = gemm.counters();
   Check(before_refusals.dispatches == after_refusals.dispatches &&
@@ -378,6 +380,49 @@ int main() {
                       contiguous_y.size() * sizeof(float)) == 0,
           "pitched A must be layout-only: bit-identical output at lda = k + 64");
     pitched.Free();
+  }
+
+  // ---- Residual fold (beta = 1, C == D): the o_proj/down_proj leg. A Run
+  // with a non-null residual adds A^T X into the live output buffer in the
+  // epilogue, and the result must be BIT-identical to the beta = 0 output
+  // plus a host fp32 add of the same residual — same operands, same library,
+  // same algorithm, so only the site of the add differs and any drift is the
+  // epilogue's own. This is the contract the certified golden parity rides on.
+  {
+    std::vector<float> host_c(batch * m, 0.0F);
+    std::uint32_t c_state = 424242U;
+    for (auto& value : host_c) value = NextValue(c_state) * 4.0F;
+    Check(hipMemcpy(device.y, host_c.data(), host_c.size() * sizeof(float),
+                   hipMemcpyHostToDevice) == hipSuccess,
+          "upload the fold residual");
+    const auto dispatches_before_fold = gemm.counters().dispatches;
+    Check(gemm.Run(device.a, device.x, device.y, batch, m, k, k, nullptr,
+                   device.y),
+          "the folded residual call must take the route");
+    float* unfused_out = nullptr;
+    Check(hipMalloc(reinterpret_cast<void**>(&unfused_out),
+                   batch * m * sizeof(float)) == hipSuccess,
+          "device alloc for the unfused leg");
+    Check(gemm.Run(device.a, device.x, unfused_out, batch, m, k, k),
+          "the beta = 0 leg on the same plan must take the route");
+    Check(hipDeviceSynchronize() == hipSuccess, "sync after both fold legs");
+    std::vector<float> folded(batch * m, 0.0F);
+    std::vector<float> unfused(batch * m, 0.0F);
+    Check(hipMemcpy(folded.data(), device.y, folded.size() * sizeof(float),
+                   hipMemcpyDeviceToHost) == hipSuccess &&
+              hipMemcpy(unfused.data(), unfused_out,
+                       unfused.size() * sizeof(float),
+                       hipMemcpyDeviceToHost) == hipSuccess,
+          "readback of both fold legs");
+    std::size_t fold_mismatches = 0;
+    for (std::size_t i = 0; i < folded.size(); ++i) {
+      if (folded[i] != unfused[i] + host_c[i]) ++fold_mismatches;
+    }
+    Check(fold_mismatches == 0,
+          "the beta = 1 epilogue must be bit-identical to the fp32 add it replaces");
+    Check(gemm.counters().dispatches == dispatches_before_fold + 2,
+          "both fold legs count as route dispatches");
+    hipFree(unfused_out);
   }
 
   device.Free();

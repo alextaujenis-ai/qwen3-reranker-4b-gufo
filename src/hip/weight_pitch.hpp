@@ -7,10 +7,11 @@ namespace gufo::qwen3_reranker {
 
 // Row pitch, in elements, for uploaded projection weights: k + 64, the value
 // the in-tree engine shipped at gufo v0.43.0 (engine.cpp:26-29, where every
-// ladder k — 1024, 2048, 3072 — carries +64). The +64 elements (128 bytes)
-// decorrelate the row-head alignment class — (k+64)*2 is no longer a multiple
-// of 64 or 256 for this model's k values — while staying a multiple of 16, so
-// Tensile's 16-byte vectorized-load class is preserved.
+// ladder k — this model's 1024, 2560, 4096, 9728 — carries +64). The +64
+// elements (128 bytes) keep the row stride a multiple of 16, so Tensile's
+// 16-byte vectorized-load class is preserved, while moving every row head off
+// the 256-byte boundary for this model's k values — (k+64)*2 is a multiple of
+// 128 but never of 256 at k = 1024, 2560, 4096, 9728.
 constexpr std::size_t kWeightPitchPadElements = 64;
 
 /// Element pitch of an uploaded projection row with input dim `k`. Padding
