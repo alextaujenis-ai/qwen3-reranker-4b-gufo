@@ -81,7 +81,9 @@ class ExtractDataBlob(unittest.TestCase):
             for chart in charts:
                 for series in chart["series"]:
                     chart_values.update(series["data"])
-        self.assertEqual(len(chart_values), 38)
+        self.assertEqual(len(chart_values), 36)   # 38 minus the two memory
+        # workload values the single-metric collapse removed (owner decision,
+        # wave 6: one peak bar replaces the two-workload memory chart)
         self.assertEqual(self.data["hero"]["boxes"][3]["detail"],
                          "p99 margin: 0.0293")
 

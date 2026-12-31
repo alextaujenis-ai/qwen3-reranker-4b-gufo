@@ -47,6 +47,22 @@ def parity_notes(record):
     ]
 
 
+def fold_peaks(records):
+    """Collapse memory rows to ONE per engine: the row carrying the max
+    peak_device_memory_bytes, with its params emptied. The arena plateau is
+    pack-capped and workload-independent (the cert's 16-doc and 40-doc peaks
+    are byte-identical), so workload rows - frozen legacy harvests included -
+    measure the same number twice; this is the single home of that fold."""
+    best = {}
+    for record in records:
+        engine = record["engine"]
+        peak = record["metrics"]["peak_device_memory_bytes"]["value"]
+        if engine not in best or peak > \
+                best[engine]["metrics"]["peak_device_memory_bytes"]["value"]:
+            best[engine] = record
+    return [dict(record, params={}) for _engine, record in sorted(best.items())]
+
+
 def parse_parity(notes):
     """The five parity facts as strings, recovered from model.notes."""
     text = "\n".join(notes)

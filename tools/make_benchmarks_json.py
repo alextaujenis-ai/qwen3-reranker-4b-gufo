@@ -55,7 +55,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from viz_common import parity_notes
+from viz_common import fold_peaks, parity_notes
 
 SCHEMA = "v060-raw-cell/1"
 EXTENSION_NAME = "qwen3_reranker_4b"
@@ -97,9 +97,10 @@ SUITES = {
     },
     "memory": {
         "title": "Memory occupation",
-        "description": ("Peak device (GTT) memory above the idle baseline sampled "
-                        "across the single-request cells of each workload."),
-        "axes": ["workload"],
+        "description": ("Peak device (GTT) memory per engine: the max sample over "
+                        "the whole cert run window. The arena is pack-capped, so "
+                        "the plateau is workload-independent - one honest number."),
+        "axes": [],
         "metrics": ["peak_device_memory_bytes"],
         "display": {},
     },
@@ -147,7 +148,10 @@ def check_cell(record, filename):
     engine = record.get("engine")
     if engine not in ENGINES:
         raise CellError(filename, f"unknown engine {engine!r}")
-    if set(record.get("params", {})) != set(spec["axes"]):
+    if set(record.get("params", {})) != set(spec["axes"]) and not (
+            suite_id == "memory" and set(record.get("params", {})) == {"workload"}):
+        # the workload carve-out admits frozen legacy mem cells; they fold to
+        # the single peak at build (viz_common.fold_peaks)
         raise CellError(filename, f"params keys must equal the {suite_id} axes "
                             f"{spec['axes']}, got {sorted(record.get('params', {}))}")
     metrics = record.get("metrics", {})
@@ -274,13 +278,24 @@ def build_document(cells, parity_records, runs, hosts):
     suites = []
     seen_rows = {}
     for suite_id, spec in SUITES.items():
+        pairs = [(name, record) for name, record in cells if record["suite"] == suite_id]
+        if suite_id == "memory":
+            # ONE memory metric per engine (owner decision): mem_peak cells arrive
+            # already single; frozen legacy workload harvests collapse here to
+            # their max - presentation-side fold of existing honest data, the
+            # raw cells on disk stay untouched.
+            names = {(record["engine"],
+                     record["metrics"]["peak_device_memory_bytes"]["value"]): name
+                     for name, record in pairs}
+            pairs = [(names[(record["engine"],
+                             record["metrics"]["peak_device_memory_bytes"]["value"])],
+                     record)
+                     for record in fold_peaks([record for _name, record in pairs])]
         results = []
-        for _name, record in cells:
-            if record["suite"] != suite_id:
-                continue
+        for name, record in pairs:
             row_key = (record["engine"], json.dumps(record["params"], sort_keys=True))
             if row_key in seen_rows:
-                raise CellError(_name, f"duplicate result for engine {record['engine']} "
+                raise CellError(name, f"duplicate result for engine {record['engine']} "
                                 f"at params {record['params']}")
             seen_rows[row_key] = True
             result = {"engine": record["engine"], "params": record["params"],

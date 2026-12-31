@@ -59,8 +59,8 @@ def requests_cell(engine, host_id, version, documents, concurrency, tok_s, wall_
 
 def full_cell_set():
     """One complete cert matrix: requests 2x2 grid both engines, length sweep
-    2 rungs both engines, loading both, memory both workloads both engines,
-    plus the parity record."""
+    2 rungs both engines, loading both, one mem_peak per engine (single
+     memory metric - no workload axis), plus the parity record."""
     cells = []
     grid = {(16, 1): (7583.5, 0.2128), (16, 8): (8458.7, 1.4924),
             (40, 1): (2949.7, 14.497), (40, 8): (3449.6, 39.8)}
@@ -83,13 +83,11 @@ def full_cell_set():
                           {"load_ready_s": {"value": seconds, "digits": 1}},
                           f"{engine}-2026-12-30-load", host_id, version))
     for engine, host_id, version in (("gufo", "strix-halo-a", REV40),
-                                     ("llama.cpp", "strix-halo-b", "b13368-7b923e60")):
-        for workload, gib in (("16 documents", 10.29), ("40 documents", 11.5)):
-            scale = 1.0 if engine == "gufo" else 0.84
-            cells.append(cell(engine, "memory", {"workload": workload},
-                              {"peak_device_memory_bytes":
-                               {"value": round(11047567360 * gib / 11.5 * scale)}},
-                              f"{engine}-2026-12-30-mem", host_id, version))
+                                      ("llama.cpp", "strix-halo-b", "b13368-7b923e60")):
+        peak = 13742415872 if engine == "gufo" else 10393796608
+        cells.append(cell(engine, "memory", {},
+                          {"peak_device_memory_bytes": {"value": peak}},
+                          f"{engine}-2026-12-31-mem", host_id, version))
     cells.append({"schema": "v060-raw-cell/1", "kind": "parity", "date": "2026-12-30",
                   "spearman": 1.0, "rank_flips": 0, "agreement_pct": 100,
                   "margin_mean": 0.0106, "margin_p99": 0.0293})
@@ -139,7 +137,7 @@ class GenerateFromFullMatrix(unittest.TestCase):
         self.assertEqual(suites["requests"]["axes"], ["documents", "concurrency"])
         self.assertEqual(suites["requests-length"]["axes"], ["input_tokens"])
         self.assertEqual(suites["loading"]["axes"], ["model_variant"])
-        self.assertEqual(suites["memory"]["axes"], ["workload"])
+        self.assertEqual(suites["memory"]["axes"], [])
         for suite in self.doc["suites"]:
             self.assertEqual(suite["compare"], "llama.cpp")
 
@@ -454,6 +452,73 @@ class ValidatorGate(unittest.TestCase):
         result = run_tool(["validate", self.out])
         self.assertEqual(result.returncode, 1)
         self.assertIn("memory", result.stdout + result.stderr)
+
+
+class MemorySingleMetric(unittest.TestCase):
+    """ONE memory metric per engine (owner decision): the arena is pack-capped
+    and workload-independent, so the matrix collects a single mem_peak cell.
+    Frozen legacy workload cells (mem_d16/mem_d40 harvests) collapse to their
+    max - presentation-side collapse of existing honest data."""
+
+    def generate(self, cells, validate=False):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        raw = os.path.join(tmp.name, "cells")
+        os.makedirs(raw)
+        write_cells(raw, cells)
+        out = os.path.join(tmp.name, "benchmarks.json")
+        args = ["--raw-dir", raw, "--out", out] + (["--validate"] if validate else [])
+        result = run_tool(args)
+        doc = None
+        if result.returncode == 0:
+            with open(out, encoding="utf-8") as handle:
+                doc = json.load(handle)
+        return result, doc
+
+    def memory_suite(self, doc):
+        return next(s for s in doc["suites"] if s["id"] == "memory")
+
+    def test_legacy_workload_cells_collapse_to_max(self):
+        cells = full_cell_set()
+        cells = [c for c in cells if c.get("suite") != "memory"]
+        for engine, host_id, version in (("gufo", "strix-halo-a", REV40),
+                                          ("llama.cpp", "strix-halo-b", "b13368-7b923e60")):
+            low, high = (10995116277, 13742415872) if engine == "gufo" else (10393796608, 11000000000)
+            cells.append(cell(engine, "memory", {"workload": "16 documents"},
+                              {"peak_device_memory_bytes": {"value": low}},
+                              f"{engine}-2026-12-30-mem", host_id, version))
+            cells.append(cell(engine, "memory", {"workload": "40 documents"},
+                              {"peak_device_memory_bytes": {"value": high}},
+                              f"{engine}-2026-12-30-mem", host_id, version))
+        result, doc = self.generate(cells, validate=True)
+        assert result.returncode == 0, result.stderr
+        suite = self.memory_suite(doc)
+        self.assertEqual(suite["axes"], [])
+        self.assertEqual(len(suite["results"]), 2)
+        by_engine = {r["engine"]: r for r in suite["results"]}
+        self.assertEqual(by_engine["gufo"]["params"], {})
+        self.assertEqual(by_engine["gufo"]["metrics"]["peak_device_memory_bytes"]["value"],
+                         13742415872)   # the max, not the first-seen
+        self.assertEqual(by_engine["llama.cpp"]["metrics"]["peak_device_memory_bytes"]["value"],
+                         11000000000)
+        self.assertIn("PASS", result.stdout)   # validator gate ran on the collapsed shape
+
+    def test_single_mem_peak_cell_passes(self):
+        cells = full_cell_set()
+        result, doc = self.generate(cells)
+        assert result.returncode == 0, result.stderr
+        suite = self.memory_suite(doc)
+        self.assertEqual(len(suite["results"]), 2)
+        self.assertTrue(all(r["params"] == {} for r in suite["results"]))
+
+    def test_memory_cell_rejects_other_params(self):
+        cells = [c for c in full_cell_set() if c.get("suite") != "memory"]
+        cells.append(cell("gufo", "memory", {"documents": 16},
+                          {"peak_device_memory_bytes": {"value": 1}},
+                          "gufo-2026-12-31-mem", "strix-halo-a", REV40))
+        result, _doc = self.generate(cells)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("params keys must equal", result.stderr)
 
 
 if __name__ == "__main__":

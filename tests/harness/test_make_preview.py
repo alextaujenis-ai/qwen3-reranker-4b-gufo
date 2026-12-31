@@ -158,9 +158,9 @@ def metric_of(section_id):
 
 
 def chart_label(section_id, row_label):
-    """Table row labels may extend the chart rung label (memory rows carry
-    the long workload spelling); the chart label is its prefix."""
-    return row_label.split(":")[0] if section_id == "memory" else row_label
+    """Memory has a single row; its label extends the chart rung label. All
+    other sections use the row label verbatim as the chart label."""
+    return "Peak" if section_id == "memory" else row_label
 
 
 def chart_params(section_id, chart, label):
@@ -171,8 +171,86 @@ def chart_params(section_id, chart, label):
                 "concurrency": int(label)}
     if section_id == "loading":
         return {"model_variant": "default"}
-    return {"workload": "16 documents" if label == "Web search"
-            else "40 documents"}
+    return {}
+
+
+class MemorySingleMetric(unittest.TestCase):
+    """ONE peak bar, ONE table row (owner decision): the memory section has no
+    workload axis - one measured number per engine, folded to the max even from
+    a legacy two-workload document."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        raw = os.path.join(cls.tmp.name, "cells")
+        os.makedirs(raw)
+        write_cells(raw, full_cell_set())
+        cls.benchmarks = os.path.join(cls.tmp.name, "benchmarks.json")
+        result = run(GENERATOR, "--raw-dir", raw, "--out", cls.benchmarks)
+        assert result.returncode == 0, result.stderr
+        with open(cls.benchmarks, encoding="utf-8") as handle:
+            cls.doc = json.load(handle)
+
+    def render(self, benchmarks_path):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        out = os.path.join(tmp.name, "preview.html")
+        result = run(PREVIEWER, "--benchmarks", benchmarks_path,
+                     "--template", TEMPLATE, "--out", out)
+        assert result.returncode == 0, result.stderr
+        with open(out, encoding="utf-8") as handle:
+            return json.loads(BLOB.search(handle.read()).group(1))
+
+    def section(self, data):
+        return next(s for s in data["sections"] if s["id"] == "memory")
+
+    def test_memory_view_is_one_bar_and_one_row(self):
+        data = self.render(self.benchmarks)
+        section = self.section(data)
+        self.assertEqual(section["title"], "Memory occupation")
+        self.assertEqual(section["chart"]["labels"], ["Peak"])
+        self.assertEqual([len(s["data"]) for s in section["chart"]["series"]], [1, 1])
+        self.assertEqual(len(section["chart"]["series"]), 2)
+        self.assertEqual(len(section["table"]["rows"]), 1)
+        self.assertEqual(section["table"]["caption"]["sub"],
+                         "peak device memory, steady-state · lower is better")
+
+    def test_bar_values_trace_to_json_max_per_engine(self):
+        data = self.render(self.benchmarks)
+        suite = next(s for s in self.doc["suites"] if s["id"] == "memory")
+        expected = viz_common.fold_peaks(
+            [r for r in suite["results"] if r["status"] == "measured"])
+        section = self.section(data)
+        got = {s["label"]: s["data"][0] for s in section["chart"]["series"]}
+        self.assertEqual(got["Gufo"],
+                         round(next(r["metrics"]["peak_device_memory_bytes"]["value"]
+                                    for r in expected if r["engine"] == "gufo") / 2**30, 2))
+
+    def test_legacy_two_workload_document_collapses_to_one_bar(self):
+        legacy = os.path.join(self.tmp.name, "legacy-benchmarks.json")
+        doc = json.loads(json.dumps(self.doc))
+        suite = next(s for s in doc["suites"] if s["id"] == "memory")
+        rows = []
+        for r in suite["results"]:
+            for workload, scale in (("16 documents", 0.9), ("40 documents", 1.0)):
+                rr = json.loads(json.dumps(r))
+                rr["params"] = {"workload": workload}
+                rr["metrics"]["peak_device_memory_bytes"]["value"] = \
+                    int(rr["metrics"]["peak_device_memory_bytes"]["value"] * scale)
+                rows.append(rr)
+        suite["axes"], suite["results"] = ["workload"], rows
+        with open(legacy, "w", encoding="utf-8") as handle:
+            json.dump(doc, handle)
+        data = self.render(legacy)
+        section = self.section(data)
+        self.assertEqual(section["chart"]["labels"], ["Peak"])
+        self.assertEqual(len(section["table"]["rows"]), 1)
+        # the bar is the MAX of the legacy workload rows, not the first
+        expected = {r["engine"]: r["metrics"]["peak_device_memory_bytes"]["value"]
+                    for r in rows if r["engine"] == "gufo"}
+        self.assertEqual(section["chart"]["series"][0]["data"][0],
+                         round(max(expected.values()) / 2**30, 2))
 
 
 if __name__ == "__main__":

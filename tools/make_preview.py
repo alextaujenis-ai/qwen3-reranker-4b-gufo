@@ -19,15 +19,12 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from viz_common import DATA_MARKERS, fmt, gain, parse_parity
+from viz_common import DATA_MARKERS, fold_peaks, fmt, gain, parse_parity
 
 SUBJECT = "gufo"
 REFERENCE = "llama.cpp"
 SUBJECT_COLOR = "#e8891c"
 REFERENCE_COLOR = "#6a9bcc"
-WORKLOAD_CHART = {"16 documents": "Web search", "40 documents": "RAG query"}
-WORKLOAD_ROW = {"16 documents": "Web search: 16 docs x ~128 tok/doc",
-                "40 documents": "RAG query: 40 docs x ~1k tok/doc"}
 
 
 class MissingData(Exception):
@@ -168,30 +165,29 @@ class Preview:
                     labels, gufo, llama, lower_is_better=True)}
 
     def memory_section(self):
-        workloads = [key for key in WORKLOAD_CHART
-                     if (SUBJECT, key) in self.values(
-                         "memory", "peak_device_memory_bytes",
-                         lambda p: p["workload"])]
-        if not workloads:
-            raise MissingData("memory section: no measured workload")
-        found = self.values("memory", "peak_device_memory_bytes",
-                            lambda p: p["workload"])
-        gufo_bytes, llama_bytes = self.pair(
-            "memory", "peak_device_memory_bytes", lambda p: p["workload"],
-            workloads, "memory section")
-        gufo = [round(value / 2**30, 2) for value in gufo_bytes]
-        llama = [round(value / 2**30, 2) for value in llama_bytes]
+        # ONE bar, ONE row (owner decision): no workload axis. The arena plateau
+        # is pack-capped and workload-independent, so every memory row - frozen
+        # legacy two-workload documents included - folds to one honest peak per
+        # engine via viz_common.fold_peaks.
+        suite = self.suite.get("memory")
+        if suite is None:
+            raise MissingData("suite 'memory' is not in benchmarks.json")
+        peaks = {record["engine"]: round(
+            record["metrics"]["peak_device_memory_bytes"]["value"] / 2**30, 2)
+            for record in fold_peaks([r for r in suite["results"]
+                                       if r["status"] == "measured"])}
+        if SUBJECT not in peaks or REFERENCE not in peaks:
+            raise MissingData("memory section: no measured peak for both engines")
+        gufo, llama = [peaks[SUBJECT]], [peaks[REFERENCE]]
         chart = self.throughput_chart(
-            "memory-bars", "Peak device memory by workload", "Workload", "GiB",
-            [WORKLOAD_CHART[key] for key in workloads], gufo, llama,
-            dashed=False, bar=True, tip_unit="GiB")
+            "memory-bars", "Peak device memory", "Steady state", "GiB",
+            ["Peak"], gufo, llama, dashed=False, bar=True, tip_unit="GiB")
         return {"id": "memory", "title": "Memory occupation", "chart": chart,
                 "table": self.table(
-                    ["Workload", "Gufo (GiB)", "llama.cpp (GiB)", "Gain"],
+                    ["Measurement", "Gufo (GiB)", "llama.cpp (GiB)", "Gain"],
                     "Memory occupation",
-                    "Web search and RAG query workloads · single request · lower is better",
-                    [WORKLOAD_ROW[key] for key in workloads], gufo, llama,
-                    lower_is_better=True)}
+                    "peak device memory, steady-state · lower is better",
+                    ["Peak device memory"], gufo, llama, lower_is_better=True)}
 
     def hero(self):
         found = self.values("requests", "input_tok_s",
