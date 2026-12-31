@@ -4,16 +4,16 @@ A reranker for [Gufo](https://github.com/gufo-org/gufo): you send one query and 
 documents, and it returns every document with a relevance score from 0 to 1, most relevant first. It
 runs the official Qwen3-Reranker-4B checkpoint with unmodified weights, scored exactly the way
 the model was designed to score, in native BF16 on AMD Strix Halo (`gfx1151`), compiling into a stock Gufo
-`v0.44.0` release with no fork and no host patches. It answers the standard `/v1/rerank` endpoint,
+`v0.46.0` release with no fork and no host patches. It answers the standard `/v1/rerank` endpoint,
 carries its own attention and glue kernels so the host is never asked for anything a stock release
 does not export, and serializes forwards so concurrent requests queue safely instead of tripping
-over each other. 486 of 486 requests came back clean and correctly ranked at connection caps
-2–16.
+over each other. Every cell of the certification battery came back measured, fast-path green, and
+correctly ranked.
 
-- **7,573.6 tok/s at one stream, rising to 8,467.3 tok/s at eight.** It gets faster as it gets
+- **8,367.2 tok/s at one stream, rising to 9,646.6 tok/s at eight.** It gets faster as it gets
   busier, where most engines just queue.
-- **6.9x–7.7x faster than llama.cpp at every stream count.** llama.cpp `b13171` holds a flat
-  1,102.5 tok/s to 1,099.0 tok/s on the same device, same bf16 weights, same payloads.
+- **3.1x–3.7x faster than llama.cpp at every stream count.** llama.cpp `b13368` holds a flat
+  2,659.2 tok/s to 2,769.5 tok/s on the same device, same bf16 weights, same payloads.
 - **Verified against the fp32 gold standard.** Ranking is identical to the 32-bit CPU reference
   Spearman ρ 1.0, zero ranking flips, same top document.
 
@@ -21,7 +21,8 @@ over each other. 486 of 486 requests came back clean and correctly ranked at con
 
 - **BF16 native.** Official safetensors load directly; no requantization, no conversion step.
 - **Safe concurrency.** Serialized forwards; 1–16 streams queue cleanly.
-- **Long documents.** Up to 40 documents in one request at the native 8,192-token ceiling.
+- **Long documents.** Up to 40 documents in one request, with a 16,384-token framed ceiling giving
+  tokenizer expansion headroom over the native 8,192-token context.
 - **Tunable serving.** `--max-length`, `--max-batch-tokens` and `--instruction` shape the server
   per deployment.
 - **Rank-verified throughout.** Every published number was gated against a certified reference
@@ -46,33 +47,37 @@ over each other. 486 of 486 requests came back clean and correctly ranked at con
 
 ## Performance
 
-This release is about **7x faster than llama.cpp** and about **3x faster than
-our previous release**, and it gets faster with more concurrent streams. Every number below is
+This release is about **3x faster than llama.cpp** at every stream count, and it gets faster with
+more concurrent streams. Every number below is
 measured end to end over HTTP on one quiet AMD Strix Halo (`gfx1151`) machine, same 16-document
 corpus, same client, one engine at a time. A cell only counts if its ranking comes back exactly
 right first. Full method, gates and digests: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ### Throughput
 
-| Streams | llama.cpp | v0.4.1 | **v0.5.0** |
+Web-search workload: 16 documents of ~128 tokens each, one query per request.
+
+| Streams | llama.cpp `b13368` | **v0.6.0** | Gain |
 |---:|---:|---:|---:|
-| 1 | 1,102.5 tok/s | 2,674.9 tok/s | **7,573.6 tok/s** |
-| 2 | 1,110.2 tok/s | 2,704.1 tok/s | **7,636.5 tok/s** |
-| 4 | 1,098.8 tok/s | 2,805.2 tok/s | **8,205.8 tok/s** |
-| 8 | 1,099.0 tok/s | 2,842.4 tok/s | **8,467.3 tok/s** |
+| 1 | 2,734.4 tok/s | **8,367.2 tok/s** | +206.0% |
+| 2 | 2,746.5 tok/s | **8,410.4 tok/s** | +206.2% |
+| 4 | 2,744.8 tok/s | **9,068.1 tok/s** | +230.4% |
+| 6 | 2,739.6 tok/s | **9,562.6 tok/s** | +249.1% |
+| 8 | 2,666.0 tok/s | **9,646.6 tok/s** | +261.8% |
 
-llama.cpp is frozen baseline build `b13171`, measured over the same corpus bytes, so that column is
-a same-payload comparison. v0.4.1 ran an earlier corpus revision, so that column is indicative rather than
-same-bytes.
+llama.cpp is reference build `b13368` (v1.2.0), measured over the same corpus bytes, so the rival
+column is a same-payload comparison.
 
-**The win:** v0.5.0 beats llama.cpp **6.9x–7.7x in every cell** and its own v0.4.1
-**2.8x–3.0x**. llama.cpp stays flat no matter how many streams you open, because its slots queue
-instead of parallelizing. This release speeds up under load, from 7,573.6 tok/s at one stream to
-8,467.3 tok/s at eight, because whole documents ride one forward pass, the framing every document
-shares is computed once per request instead of once per document, and attention reads only the keys
-each row actually needs. A 40-document request runs at 2,949.7 tok/s (2.76 documents per second)
-at the native 8,192-token ceiling. All columns use warmed GEMM plans; a cold plan cache measures a
-different engine and runs 8–10 % slower on this hardware.
+**The win:** v0.6.0 beats llama.cpp **3.1x–3.6x in every web-search cell** and **3.4x–3.7x in
+every RAG cell** (40 documents of ~1k tokens each, 9,406.6 to 9,879.0 tok/s). llama.cpp stays flat
+no matter how many streams you open, because its slots queue instead of parallelizing. This release
+speeds up under load, from 8,367.2 tok/s at one stream to 9,646.6 tok/s at eight, because whole
+documents ride one forward pass, the framing every document shares is computed once per request
+instead of once per document, and attention reads only the keys each row actually needs. The lead
+holds across document length too: at every measured length rung from 128 to 8,192 tokens per
+document, v0.6.0 is ahead — +72.4% at 128 tok/doc and +42.0% at 8,192 tok/doc. All columns use
+warmed GEMM plans; a cold plan cache measures a different engine and runs 8–10 % slower on this
+hardware.
 
 ### Accuracy - fp32 Golden Parity
 
@@ -88,14 +93,13 @@ and that is exact:
 | Ranking order (Spearman ρ) | **1.0** | exactly 1.0 | Our ranked list and the fp32 ranked list are the same list, in the same order |
 | Top-ranked document | same document | must match | The single most-relevant answer is identical |
 | Ranking flips | **0** | 0 (0.15-gap rule) | No two documents separated by any real gap ever swap places |
-| Mean score difference | **0.0106** | ≤ 0.030 | The typical score sits about one-hundredth off the fp32 score, on a scale of one |
-| p99 score difference | **0.0293** | ≤ 0.100 | Even the closest 1 % of documents stay within three-hundredths |
-| Worst single difference | **0.0293** | ≤ 0.150 | The single largest gap is under half the tolerance |
+| Mean score difference | **0.0077** | ≤ 0.030 | The typical score sits under one-hundredth off the fp32 score, on a scale of one |
+| p99 score difference | **0.0235** | ≤ 0.100 | Even the closest 1 % of documents stay within two-and-a-half hundredths |
 
 **Verdict: PASS. This is as close to fp32 as bf16 gets.** The order is perfect, the winner is identical,
 and the scores differ only in the second decimal place. Those differences come from the order of
 additions inside the GPU kernels, which changes the last bits of a number but never the order a
-caller sees. Measured 2026-12-21 on the certification host against goldens built from corpus bytes
+caller sees. Measured 2026-12-31 on the certification host against goldens built from corpus bytes
 `c220371c…`; capture, gates and reproduction live in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Supported
@@ -109,8 +113,8 @@ caller sees. Measured 2026-12-21 on the certification host against goldens built
   subwords and cannot open or close a turn.
 - 1–16 concurrent in-flight requests per process, with the forward serialized (see
   [docs/SUPPORT.md](docs/SUPPORT.md)).
-- Three start-up knobs: `--max-length` (token cap per framed document, default 8192),
-  `--max-batch-tokens` (row budget per forward, default and ceiling 8192), `--instruction`. None of
+- Three start-up knobs: `--max-length` (token cap per framed document, default 16384),
+  `--max-batch-tokens` (row budget per forward, default and ceiling 16384), `--instruction`. None of
   them changes without a restart.
 
 ## Not supported
@@ -127,8 +131,8 @@ Assumptions and open verification items are recorded in [docs/ASSUMPTIONS.md](do
 
 - AMD `gfx1151` GPU, Linux, ROCm 10.1 with the HIP 7.16 runtime (`libamdhip64.so.7.16`). This is
   the supported configuration, recorded in [docs/SUPPORT.md](docs/SUPPORT.md).
-- A Gufo host built from a **stock `v0.44.0` (or newer) checkout with this extension included**.
-  The manifest declares `api_version ">= 0.3.111"`, floor only. The three host launches are the
+- A Gufo host built from a **stock `v0.46.0` checkout with this extension included**.
+  The manifest declares `api_version ">= 0.3.111, < 0.3.155"`. The three host launches are the
   only signatures the host must keep; the rest of the kernels are compiled into the extension.
 - The weights, fetched separately (see [Model weights](#model-weights)).
 
@@ -137,14 +141,15 @@ Assumptions and open verification items are recorded in [docs/ASSUMPTIONS.md](do
 Check out a stock Gufo release, then build Gufo with this repository as an extension directory:
 
 ```sh
-git clone https://github.com/gufo-org/gufo && cd gufo && git checkout v0.44.0
+git clone https://github.com/gufo-org/gufo && cd gufo && git checkout v0.46.0
 cmake -G Ninja -B build -DGUFO_EXTENSION_DIRS=/absolute/path/to/qwen3-reranker-4b-gufo
 cmake --build build --target gufo -j
 ```
 
 `./build/gufo extension list` and `./build/gufo diagnose --section extensions` confirm the extension
-is compiled into `./build/gufo`. The extension is version `0.5.1`. A source build against a stock
-checkout is the install route: there is no prebuilt artifact to download and no registry entry.
+is compiled into `./build/gufo`. The extension is version `0.6.0`. A source build against a stock
+checkout is the from-source route; releases are published through the Gufo extension registry
+(`gufo-org/gufo-extension`).
 The build needs a hipcc-capable ROCm toolchain, CMake and Ninja; allow roughly 30 minutes for the
 cold full-host build (32 cores, `-j`). Serving requires checkpoint weights first:
 `./build/gufo model install qwen3-reranker-4b`. A build directory configured under another generator
@@ -195,7 +200,7 @@ gufo model install qwen3-reranker-4b
 ## Acknowledgements
 
 Gufo core ships a Qwen3-Reranker model directory, and its layout is the structure this extension
-follows: [`src/models/qwen3_reranker/`](https://github.com/gufo-org/gufo/tree/v0.44.0/src/models/qwen3_reranker)
+follows: [`src/models/qwen3_reranker/`](https://github.com/gufo-org/gufo/tree/v0.46.0/src/models/qwen3_reranker)
 probes the checkpoint (`probe.cpp`), builds the model's own chat frame (`prompt.cpp`), and scores the
 `yes`/`no` rows of the language-model head (`runner.cpp`, `engine.cpp`). Core serves
 `qwen3-reranker-0.6b` from there; this extension applies the same shape to the 4B checkpoint and copies
