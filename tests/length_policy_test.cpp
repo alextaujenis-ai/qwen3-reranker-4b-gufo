@@ -71,6 +71,20 @@ int main() {
   Check(sweep.dropped() == 0, "an 8192-token document drops tokens");
   Check(sweep.kept == 8192 + kFrame, "the framed sweep document is not whole");
 
+  // The cert len_8192 corpus (session cert-20261230-gufo): documents are
+  // 32,768 deterministic characters - nominal 8192 tokens - and the server
+  // rejected every framed assembly at the old 8320 ceiling (9x HTTP 400
+  // context_length_exceeded in ~40 ms, no forward started). A character-
+  // counted corpus tokenizes past its nominal length, so the ceiling must
+  // admit a nominal document with up to 2x tokenizer expansion whole:
+  // 16384 framed tokens, 128 x 128, the certified ceiling.
+  Check(kCeiling == 16384, "the per-sequence ceiling is not 16384");
+  const SequenceFit expanded = FitSequence(16384 - kFrame, kFrame, kCeiling);
+  Check(!expanded.truncated(), "a framed document at the ceiling truncates");
+  Check(expanded.kept == 16384, "a framed document at the ceiling is not whole");
+  Check(FitSequence(16384, kFrame, kCeiling).truncated(),
+        "a body past the framed ceiling is not truncated");
+
   if (failures != 0) {
     std::printf("FAILED %d length policy checks\n", failures);
     return 1;

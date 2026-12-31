@@ -303,7 +303,7 @@ class CommandLine(unittest.TestCase):
 
     def test_shapes_lists_padded_and_off_rung_cells(self):
         proc = self.run_cli("shapes", "--corpus", CORPUS_PATH,
-                            "--docs", "16,24,80,82")
+                            "--docs", "16,24,80,159,160")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         rows = json.loads(proc.stdout)
         by_docs = {r["docs"]: r for r in rows["shapes"]}
@@ -311,13 +311,16 @@ class CommandLine(unittest.TestCase):
         self.assertTrue(by_docs[16]["in_pinned_db"])
         self.assertEqual(by_docs[24]["padded_rows"], 2560)
         self.assertFalse(by_docs[24]["in_pinned_db"])
-        # 8205 rows now rounds to the 8320 ceiling rung instead of escaping
-        # it; docs=82 (8410 rows, rounding to 8448 past the ceiling) is the
-        # off-rung control cell at the 8320 ceiling.
+        # 8205 rows rounds to the 8320 rung and stays on the ladder; at the
+        # 16384 ceiling, docs=159 (16307 rows) lands exactly on the top rung
+        # and docs=160 (16410 rows, rounding to 16512 past the ceiling) is
+        # the off-rung control cell.
         self.assertEqual(by_docs[80]["padded_rows"], 8320)
         self.assertFalse(by_docs[80]["escaped_ladder"])
-        self.assertEqual(by_docs[82]["padded_rows"], 8410)
-        self.assertTrue(by_docs[82]["escaped_ladder"])
+        self.assertEqual(by_docs[159]["padded_rows"], 16384)
+        self.assertFalse(by_docs[159]["escaped_ladder"])
+        self.assertEqual(by_docs[160]["padded_rows"], 16410)
+        self.assertTrue(by_docs[160]["escaped_ladder"])
 
     def test_run_records_measured_rows_and_rank_vector(self):
         httpd, state_path = stub_server()

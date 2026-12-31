@@ -98,16 +98,27 @@ int main() {
     Check(seen == lengths.size(), "a document was dropped or doubled by the planner");
   }
 
-  // The default budget is the one the runner is wired with.
+  // The default budget is the one the runner is wired with: 16 x 900 rows
+  // (14400) fit one pack at the 16384 ceiling.
   {
     const std::vector<std::size_t> lengths(16, 900);
     const std::vector<pack::RerankPack> packs = pack::PlanRerankPacks(lengths);
-    Check(packs.size() == 2, "16 x 900 rows did not split at the default budget");
-    // Greedy fills a pack with the last document that still fits: nine 900-row
-    // documents are 8100 rows, the tenth would cross 8192.
-    Check(packs[0].rows() == 9 * 900,
-          "the first pack did not fill to the last document that fits");
+    Check(packs.size() == 1, "16 x 900 rows did not plan into one pack");
+    Check(packs[0].rows() == 16 * 900,
+          "the default pack did not hold the whole request");
     Check(packs[0].max_window == 900, "max_window is wrong at the default budget");
+    // Sixteen 1025-row documents (16400 rows) cross the ceiling and split,
+    // with every document appearing exactly once across the packs.
+    const std::vector<std::size_t> wide(16, 1025);
+    const std::vector<pack::RerankPack> split = pack::PlanRerankPacks(wide);
+    Check(split.size() == 2, "16 x 1025 rows did not split at the default budget");
+    std::size_t seen = 0;
+    for (const pack::RerankPack& one : split) {
+      Check(one.rows() <= pack::kRerankPackMaxRows,
+            "a pack exceeds the default budget");
+      seen += one.documents.size();
+    }
+    Check(seen == wide.size(), "a document was dropped or doubled by the planner");
   }
 
   // The cert length sweep scores an 8192-token document whole: a body of
@@ -232,6 +243,14 @@ int main() {
     // 8192-token document still quantizes instead of running raw.
     Check(pack::QuantizedPackRows(8200, pack::kRerankPackMaxRows) == 8320,
           "8200 rows did not round to the 8320 ladder rung");
+    // The certified ceiling is 16384 (128 x 128): a pack past the old 8320
+    // ceiling still quantizes on the ladder instead of escaping it raw.
+    Check(pack::kRerankPackMaxRows == 16384,
+          "the pack ladder ceiling is not 16384");
+    Check(pack::QuantizedPackRows(8500, pack::kRerankPackMaxRows) == 8576,
+          "8500 rows escaped the ladder below the 16384 ceiling");
+    Check(pack::QuantizedPackRows(16384, pack::kRerankPackMaxRows) == 16384,
+          "a full 16384-row pack escaped the ceiling");
     Check(pack::QuantizedPackRows(8000, 8050) == 8000,
           "padding crossed the operator's forward budget");
     Check(pack::QuantizedPackRows(500, 400) == 500,

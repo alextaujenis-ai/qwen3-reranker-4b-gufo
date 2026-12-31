@@ -20,9 +20,11 @@
 // to a route that reads the full causal prefix). Its only divergence beyond the
 // §11 narrowing is that the `online` long-context route is a refusal, not a
 // call into core: the extension links no online-decode launcher, and the pack
-// plan caps a forward at 8192 rows (`src/pack_plan.hpp`), strictly inside the
-// 16128-key LDS limit, so the branch is unreachable from the runner. A caller
-// that reaches it anyway gets an error, never a silently different route.
+// plan caps a forward at `kRerankPackMaxRows` rows (`src/pack_plan.hpp`). A
+// score window past the 16128-key LDS limit is refused by the batched route's
+// guards, and the live wmma route serves the full ceiling, so this branch
+// still never reroutes silently. A caller that reaches it anyway gets an
+// error, never a silently different route.
 #include <hip/hip_bfloat16.h>
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
